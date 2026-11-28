@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from ..domain.models import Base
 from .config import settings
+from .observability import install_slow_query_logging
 
 _engine = None
 _SessionLocal = None
@@ -45,6 +46,8 @@ def get_engine():
         _ensure_dir()
         connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
         _engine = create_engine(settings.database_url, connect_args=connect_args, future=True)
+        # ⚠️ 必须在第一次执行 SQL 之前安装，否则首个连接期间的慢查询不会被记录。
+        install_slow_query_logging(_engine)
         if settings.database_url.startswith("sqlite"):
             @event.listens_for(_engine, "connect")
             def _set_sqlite_pragma(dbapi_conn, _record):

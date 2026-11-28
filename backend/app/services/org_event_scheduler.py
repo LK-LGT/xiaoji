@@ -30,6 +30,7 @@ from typing import Any
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
+from ..core.observability import observed_job
 from .feishu_client import FeishuClient
 from .job_lock_service import acquire_job_lock, current_holder_id, release_job_lock
 from .org_change_consumer import OrgChangeConsumer
@@ -113,6 +114,7 @@ def get_consumer_status() -> dict[str, Any]:
     }
 
 
+@observed_job("org-event-consume")
 def consume_once() -> dict[str, int] | None:
     """执行一轮消费。
 

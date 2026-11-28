@@ -17,6 +17,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from . import dependencies, exceptions, schemas
+from .core import observability
 from .core.config import settings
 from .core.db import get_db, init_db
 from .domain.enums import SubmitSource
@@ -47,10 +48,7 @@ from .services.review_service import InvalidState, NotFound
 #
 # 这里显式配置，保证应用日志落到 stdout（容器/进程管理器可收集）。
 # ─────────────────────────────────────────────────────────────
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
-)
+observability.configure_logging()
 
 #: 模块级 logger。
 #:
@@ -85,6 +83,11 @@ async def _redact_sensitive_response_headers(request: Request, call_next):
             del response.headers[header]
     return response
 
+
+# ⚠️ 必须加在上面那个中间件之后：Starlette 后添加的中间件在**外层**，
+#    这样才能覆盖包括异常响应在内的所有请求。
+app.add_middleware(observability.RequestContextMiddleware)
+
 # ──────────────────────────────────────────────────────────────
 # 全局异常处理
 # 领域异常（BaseAppError 子类）统一转换为正确的 HTTP 状态码，
@@ -94,12 +97,62 @@ async def _redact_sensitive_response_headers(request: Request, call_next):
 
 @app.exception_handler(exceptions.BaseAppError)
 async def _handle_base_app_error(request: Request, exc: exceptions.BaseAppError):
+    request_id = (
+        getattr(request.state, "request_id", None)
+        or observability.request_id_var.get()
+    )
+    level = logging.WARNING if exc.status_code >= 500 else logging.INFO
+    logger.log(
+        level,
+        "app_error request_id=%s method=%s path=%s status=%s "
+        "business_key=%s error_code=%s message=%s",
+        request_id,
+        request.method,
+        request.url.path,
+        exc.status_code,
+        observability.business_key_from_request(request),
+        type(exc).__name__,
+        observability.safe_message(exc.message),
+    )
     return JSONResponse(
         status_code=exc.status_code,
         content={
             "code": exc.status_code,
             "message": exc.message,
             "detail": exc.message,
+        },
+    )
+
+
+@app.exception_handler(Exception)
+async def _handle_unhandled_exception(request: Request, exc: Exception):
+    """兜底 500：记录可定位的上下文，但不把内部细节回给调用方。
+
+    ⚠️ 不能直接用 ``logger.exception`` —— 异常原文可能带凭据/手机号。
+    这里记录脱敏后的 traceback，并在响应体回传 ``requestId`` 供用户报障。
+    """
+    # ⚠️ 兜底处理器在 ServerErrorMiddleware（本中间件外层）里执行，
+    #    读不到中间件设置的 ContextVar；从 request.state 取（同一 scope）。
+    request_id = (
+        getattr(request.state, "request_id", None)
+        or observability.request_id_var.get()
+    )
+    logger.error(
+        "unhandled_exception request_id=%s method=%s path=%s status=500 "
+        "business_key=%s error_code=INTERNAL_ERROR error=%s",
+        request_id,
+        request.method,
+        request.url.path,
+        observability.business_key_from_request(request),
+        observability.safe_exception_text(exc),
+    )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "code": 500,
+            "message": "服务器内部错误",
+            "detail": "服务器内部错误",
+            "requestId": request_id,
         },
     )
 

@@ -17,6 +17,7 @@ from typing import Any
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
+from ..core.observability import observed_job
 from ..domain.models import _now
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ _state: dict[str, Any] = {
 }
 
 
+@observed_job("period-scheduler")
 def run_once() -> dict[str, Any]:
     """执行一轮周期调度（自动开启 + 提醒投递）。"""
     from . import period_scheduler

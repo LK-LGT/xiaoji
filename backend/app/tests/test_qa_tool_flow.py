@@ -96,7 +96,18 @@ def test_full_http_tool_roundtrip(flow, monkeypatch):
     l3client = TestClient(l3)
     real_client = httpx.Client
     def route(request):
-        return client.post(request.url.path, content=request.content, headers={"Authorization": request.headers["Authorization"], "X-Agent-Trace-Id": request.headers.get("X-Agent-Trace-Id", ""), "Content-Type": "application/json"})
+        response = client.post(request.url.path, content=request.content, headers={"Authorization": request.headers["Authorization"], "X-Agent-Trace-Id": request.headers.get("X-Agent-Trace-Id", ""), "Content-Type": "application/json"})
+        # ⚠️ 兼容两套 httpx：Starlette TestClient 返回 ``httpx2.Response``，
+        #    而本测试用 legacy ``httpx.MockTransport``，它只接受 ``httpx.Response``。
+        #    不转换就会误报 “Cannot use an async handler in a sync Client”。
+        if isinstance(response, httpx.Response):
+            return response
+        return httpx.Response(
+            response.status_code,
+            headers=dict(response.headers),
+            content=response.content,
+            request=request,
+        )
     monkeypatch.setattr(httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(route), **kwargs))
     monkeypatch.setattr(AgentClient, "__init__", lambda self: None)
     async def to_l3(self, payload):

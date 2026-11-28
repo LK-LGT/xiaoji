@@ -6,6 +6,7 @@ from datetime import timedelta
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
+from ..core.observability import observed_job
 from ..domain.models import AssessmentRecord, AssessmentTask
 from .notification_service import delivery_scope, dispatch_pending, now, record_event
 
@@ -14,6 +15,7 @@ _stop = threading.Event()
 _thread: threading.Thread | None = None
 
 
+@observed_job("notification")
 def run_once() -> None:
     db = get_sessionmaker()()
     try:

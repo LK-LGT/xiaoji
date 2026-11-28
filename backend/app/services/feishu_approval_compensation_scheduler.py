@@ -27,6 +27,7 @@ from typing import Any
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
+from ..core.observability import observed_job
 from ..domain.models import _now
 
 logger = logging.getLogger(__name__)
@@ -81,6 +82,7 @@ def get_scheduler_status() -> dict[str, Any]:
     }
 
 
+@observed_job("feishu-approval-compensation")
 def run_compensation() -> dict[str, Any]:
     """执行一轮补偿（**不带分布式锁** —— 供手工触发用）。
 

@@ -17,11 +17,12 @@ from __future__ import annotations
 import logging
 from enum import StrEnum
 
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Request
 from sqlalchemy.orm import Session
 
 from .core.config import settings
 from .core.db import get_db
+from .core.observability import safe_exception_text
 from .domain import models
 from .exceptions import NotAuthenticated, PermissionDenied, RecordNotFound
 from .routes.auth import _decode_token
@@ -165,7 +166,68 @@ PERMISSION_MATRIX = {
 # │ 身份认证（token → employee_id）                    │
 # └─────────────────────────────────────────────────────┘
 
+def resolve_request_roles(db: Session, employee: models.Employee) -> str:
+    """推导入口日志用的角色码（与 access_control 同一套 ``derive_roles``）。
+
+    ⚠️ 这是**为了日志可读性**的轻量推导：只查「有无下属 / 是否部门负责人 /
+    是否管理员」三个条件，不构建完整 ``AccessContext``（那会额外查管辖树、
+    汇报线闭包、代理授权等，成本高）。
+    ``hr`` 沿用现有 ``_get_user_role`` 的口径（岗位名含 HR）。
+    """
+    from .services.role_vocabulary import derive_roles
+
+    has_subordinates = (
+        db.query(models.Employee.id)
+        .filter(
+            models.Employee.manager_id == employee.id,
+            models.Employee.employment_status == "active",
+        )
+        .first()
+        is not None
+    )
+    manages_department = (
+        db.query(models.Department.id)
+        .filter(
+            models.Department.leader_id == employee.id,
+            models.Department.active.is_(True),
+        )
+        .first()
+        is not None
+    )
+    is_admin = (
+        db.query(models.SystemAdmin.id)
+        .filter(
+            models.SystemAdmin.employee_id == employee.id,
+            models.SystemAdmin.active.is_(True),
+        )
+        .first()
+        is not None
+    )
+    roles = derive_roles(
+        has_subordinates=has_subordinates,
+        manages_department=manages_department,
+        is_hr=_get_user_role(employee) is UserRole.HR,
+        is_admin=is_admin,
+    )
+    return ",".join(sorted(roles))
+
+
+def _attach_request_context(
+    request: Request | None, employee: models.Employee, db: Session
+) -> None:
+    """把用户标识/角色挂到 request.state，供入口日志读取。"""
+    if request is None:  # 测试/内部直接调用时不注入 Request
+        return
+    try:
+        request.state.user_id = employee.id
+        request.state.user_role = resolve_request_roles(db, employee)
+    except Exception as exc:  # pragma: no cover - 日志上下文失败不能影响鉴权
+        # ⚠️ 不用 exc_info：原始异常文本可能带凭据；记录前先脱敏。
+        logger.debug("记录请求用户上下文失败：%s", safe_exception_text(exc))
+
+
 async def get_current_user(
+    request: Request = None,  # type: ignore[assignment]  # FastAPI 注入，直接调用时可省略
     authorization: str | None = Header(None),
     db: Session = Depends(get_db)
 ) -> models.Employee:
@@ -211,6 +273,7 @@ async def get_current_user(
         if int(payload.get("ver", 1)) != employee.token_version:
             raise NotAuthenticated("登录状态已失效，请重新登录")
         logger.info("Auth success: %s (%s)", employee.name, employee.id)
+        _attach_request_context(request, employee, db)
         return employee
 
     # 从 Mock 数据库中查询
@@ -241,6 +304,7 @@ async def get_current_user(
         db.refresh(employee)
 
     logger.info(f"Auth success: {employee.name} ({employee.id})")
+    _attach_request_context(request, employee, db)
     return employee
 
 

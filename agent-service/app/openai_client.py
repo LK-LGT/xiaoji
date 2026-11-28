@@ -27,10 +27,12 @@ import copy
 import json
 import logging
 import os
+import time
 from typing import Any
 
 import httpx
 
+from . import observability
 from .base import Completion, ToolCall
 
 logger = logging.getLogger(__name__)
@@ -362,35 +364,57 @@ class OpenAICompatibleClient:
         }
         last_error = "模型调用失败"
         for attempt in range(self._max_retries + 1):
+            started = time.perf_counter()
+            status_code: int | None = None
+            error_label: str | None = None
             try:
-                response = self._client.post(url, headers=headers, json=payload)
-            except httpx.TimeoutException:
-                last_error = "模型调用超时"
-            except httpx.HTTPError as exc:
-                # ⚠️ 不打印 exc 的完整文本 —— 可能带上带 Key 的请求头。
-                last_error = f"模型网络错误：{type(exc).__name__}"
-            else:
-                if response.status_code == 200:
-                    try:
-                        data = response.json()
-                    except ValueError:
-                        last_error = "模型返回内容不是合法 JSON"
-                    else:
-                        if isinstance(data, dict):
-                            return data, None
-                        last_error = "模型返回结构无效"
-                elif response.status_code in (429, 500, 502, 503, 504):
-                    # 可重试：限流或服务端临时故障。
-                    last_error = f"模型服务暂时不可用（HTTP {response.status_code}）"
-                elif response.status_code in (401, 403):
-                    # 鉴权错误 —— 重试没有意义，直接放弃。
-                    logger.error("模型鉴权失败（HTTP %s）", response.status_code)
-                    return {}, "模型鉴权失败，请检查 API Key"
+                try:
+                    response = self._client.post(url, headers=headers, json=payload)
+                except httpx.TimeoutException:
+                    error_label = "timeout"
+                    last_error = "模型调用超时"
+                except httpx.HTTPError as exc:
+                    # ⚠️ 不打印 exc 的完整文本 —— 可能带上带 Key 的请求头。
+                    error_label = type(exc).__name__
+                    last_error = f"模型网络错误：{type(exc).__name__}"
                 else:
-                    logger.error("模型调用失败（HTTP %s）", response.status_code)
-                    return {}, f"模型调用失败（HTTP {response.status_code}）"
-            if attempt < self._max_retries:
-                continue
+                    status_code = response.status_code
+                    if response.status_code == 200:
+                        try:
+                            data = response.json()
+                        except ValueError:
+                            error_label = "invalid_json"
+                            last_error = "模型返回内容不是合法 JSON"
+                        else:
+                            if isinstance(data, dict):
+                                return data, None
+                            error_label = "invalid_response"
+                            last_error = "模型返回结构无效"
+                    elif response.status_code in (429, 500, 502, 503, 504):
+                        # 可重试：限流或服务端临时故障。
+                        error_label = f"http_{response.status_code}"
+                        last_error = f"模型服务暂时不可用（HTTP {response.status_code}）"
+                    elif response.status_code in (401, 403):
+                        # 鉴权错误 —— 重试没有意义，直接放弃。
+                        error_label = f"http_{response.status_code}"
+                        logger.error("模型鉴权失败（HTTP %s）", response.status_code)
+                        return {}, "模型鉴权失败，请检查 API Key"
+                    else:
+                        error_label = f"http_{response.status_code}"
+                        logger.error("模型调用失败（HTTP %s）", response.status_code)
+                        return {}, f"模型调用失败（HTTP {response.status_code}）"
+                if attempt < self._max_retries:
+                    continue
+            finally:
+                observability.log_outbound(
+                    target="llm",
+                    method="POST",
+                    path="/chat/completions",
+                    status=status_code,
+                    duration_ms=(time.perf_counter() - started) * 1000,
+                    attempt=attempt,
+                    error=error_label,
+                )
         return {}, last_error
 
 

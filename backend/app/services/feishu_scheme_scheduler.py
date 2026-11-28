@@ -28,6 +28,7 @@ from typing import Any
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
+from ..core.observability import observed_job
 from ..domain.models import _now
 
 logger = logging.getLogger(__name__)
@@ -80,6 +81,7 @@ def get_scheduler_status() -> dict[str, Any]:
     }
 
 
+@observed_job("feishu-scheme-sync")
 def run_scheduled_sync() -> dict[str, Any] | None:
     """执行一轮定时同步。
 

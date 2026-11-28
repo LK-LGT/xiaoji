@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -19,6 +20,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..core import observability
 from ..core.config import settings
 from ..domain.enums import (
     AssessmentStatus,
@@ -114,35 +116,85 @@ class AgentClient:
 
     def _headers(self) -> dict[str, str]:
         # ⚠️ secret 已由 __init__ 保证非空，这里不再「有就带、没有就算了」。
-        return {
+        headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.secret}",
         }
+        # 把当前请求的 request_id 传给 agent-service，便于跨服务串联。
+        request_id = observability.request_id_var.get()
+        if request_id and request_id != "-":
+            headers["X-Request-Id"] = request_id
+        return headers
 
     async def qa(self, payload: dict[str, Any]) -> dict[str, Any]:
         """异步等待 L3，留出事件循环处理 L3→L2 工具回调。"""
         import asyncio
 
-        async with asyncio.timeout(35):
-            async with httpx.AsyncClient(timeout=35.0, follow_redirects=False, trust_env=False) as client:
-                response = await client.post(
-                    f"{self.base_url.rstrip('/')}/v1/agent/qa", json=payload, headers=self._headers(),
-                )
-                response.raise_for_status()
-                if len(response.content) > 262144:
-                    raise ValueError("智能体响应过大")
-                return response.json()
+        started = time.perf_counter()
+        status_code: int | None = None
+        error_label: str | None = None
+        try:
+            async with asyncio.timeout(35):
+                async with httpx.AsyncClient(timeout=35.0, follow_redirects=False, trust_env=False) as client:
+                    response = await client.post(
+                        f"{self.base_url.rstrip('/')}/v1/agent/qa", json=payload, headers=self._headers(),
+                    )
+                    status_code = response.status_code
+                    response.raise_for_status()
+                    if len(response.content) > 262144:
+                        error_label = "response_too_large"
+                        raise ValueError("智能体响应过大")
+                    return response.json()
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
+            error_label = f"http_{status_code}"
+            raise
+        except Exception as exc:  # noqa: BLE001 - 记录后原样抛出，由调用方降级
+            error_label = type(exc).__name__
+            raise
+        finally:
+            observability.log_outbound(
+                target="agent-service",
+                method="POST",
+                path="/v1/agent/qa",
+                status=status_code,
+                duration_ms=(time.perf_counter() - started) * 1000,
+                attempt=0,
+                error=error_label,
+            )
 
     def draft(self, payload: dict[str, Any]) -> dict[str, Any]:
         """调 POST /v1/agent/draft。失败抛异常，由调用方降级。"""
-        with httpx.Client(timeout=30.0) as client:
-            resp = client.post(
-                f"{self.base_url.rstrip('/')}/v1/agent/draft",
-                json=payload,
-                headers=self._headers(),
+        started = time.perf_counter()
+        status_code: int | None = None
+        error_label: str | None = None
+        try:
+            with httpx.Client(timeout=30.0) as client:
+                resp = client.post(
+                    f"{self.base_url.rstrip('/')}/v1/agent/draft",
+                    json=payload,
+                    headers=self._headers(),
+                )
+                status_code = resp.status_code
+                resp.raise_for_status()
+                return resp.json()
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
+            error_label = f"http_{status_code}"
+            raise
+        except Exception as exc:  # noqa: BLE001
+            error_label = type(exc).__name__
+            raise
+        finally:
+            observability.log_outbound(
+                target="agent-service",
+                method="POST",
+                path="/v1/agent/draft",
+                status=status_code,
+                duration_ms=(time.perf_counter() - started) * 1000,
+                attempt=0,
+                error=error_label,
             )
-            resp.raise_for_status()
-            return resp.json()
 
     async def plan(self, payload: dict[str, Any]) -> dict[str, Any]:
         """调 POST /v1/agent/plan。
@@ -155,15 +207,38 @@ class AgentClient:
         """
         import asyncio
 
-        async with asyncio.timeout(45):
-            async with httpx.AsyncClient(timeout=45.0, follow_redirects=False, trust_env=False) as client:
-                response = await client.post(
-                    f"{self.base_url.rstrip('/')}/v1/agent/plan", json=payload, headers=self._headers(),
-                )
-                response.raise_for_status()
-                if len(response.content) > 262144:
-                    raise ValueError("智能体响应过大")
-                return response.json()
+        started = time.perf_counter()
+        status_code: int | None = None
+        error_label: str | None = None
+        try:
+            async with asyncio.timeout(45):
+                async with httpx.AsyncClient(timeout=45.0, follow_redirects=False, trust_env=False) as client:
+                    response = await client.post(
+                        f"{self.base_url.rstrip('/')}/v1/agent/plan", json=payload, headers=self._headers(),
+                    )
+                    status_code = response.status_code
+                    response.raise_for_status()
+                    if len(response.content) > 262144:
+                        error_label = "response_too_large"
+                        raise ValueError("智能体响应过大")
+                    return response.json()
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
+            error_label = f"http_{status_code}"
+            raise
+        except Exception as exc:  # noqa: BLE001
+            error_label = type(exc).__name__
+            raise
+        finally:
+            observability.log_outbound(
+                target="agent-service",
+                method="POST",
+                path="/v1/agent/plan",
+                status=status_code,
+                duration_ms=(time.perf_counter() - started) * 1000,
+                attempt=0,
+                error=error_label,
+            )
 
 
 # ---------------------------------------------------------------------------

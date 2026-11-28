@@ -30,6 +30,9 @@ class Settings(BaseSettings):
 
     # 数据库
     database_url: str = "sqlite:///./data/perf.db"
+    # 慢查询阈值（毫秒）。超过该值的 SQL 会以 warning 记录（SQL 截断、不含参数）。
+    # 设为 0 会在测试/排障时记录所有 SQL。
+    slow_query_threshold_ms: int = 200
     # 旧版认证使用固定 Mock Token；启用 secure_auth 后只接受 HMAC Token。
     secure_auth: bool = True
 

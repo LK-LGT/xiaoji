@@ -22,6 +22,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from . import observability
 from .agents import build_agents
 from .base import AgentResult, EchoModelClient, ModelClient, NullModelClient
 from .openai_client import OpenAICompatibleClient, build_client_from_env
@@ -65,11 +66,14 @@ _load_dotenv()
 
 logger = logging.getLogger(__name__)
 
+observability.configure_logging()
+
 app = FastAPI(
     title="绩效智能体服务",
     version="0.1.0",
     description="六个智能体，按模型不可信程度分层；模型不算分、不审批、不自动生效。",
 )
+app.add_middleware(observability.RequestLogMiddleware)
 
 # 业务层传进来的服务令牌
 _SERVICE_TOKEN = os.getenv("AGENT_SHARED_SECRET", "")

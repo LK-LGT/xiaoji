@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -254,7 +254,7 @@ def _build_label(item: dict[str, Any], dept_names: dict[str, str], index: int) -
 
 @router.post("/ask")
 async def ask(
-    req: QAAskRequest, current_user: Employee = Depends(get_current_user), db: Session = Depends(get_db),
+    req: QAAskRequest, request: Request, current_user: Employee = Depends(get_current_user), db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """问答（网页端）。
 
@@ -262,6 +262,8 @@ async def ask(
     \u98de\u4e66\u673a\u5668\u4eba\u8c03\u7684\u662f**\u540c\u4e00\u4e2a\u51fd\u6570**\uff0c\u6240\u4ee5\u4e24\u4e2a\u5165\u53e3\u7684
     \u6743\u9650\u6536\u655b\u3001\u5f15\u7528\u6821\u9a8c\u3001\u964d\u7ea7\u884c\u4e3a**\u5b8c\u5168\u4e00\u81f4**\uff0c\u4e0d\u4f1a\u6f02\u79fb\u3002
     """
+    # 业务主键：异常日志里能直接指向是哪次问答/哪个考核任务。
+    request.state.business_key = f"task_id={req.task_id}"
     result = await qa_chat_service.ask_question_async(
         db,
         current_user,

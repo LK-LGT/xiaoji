@@ -21,6 +21,7 @@ from typing import Any
 
 import httpx
 
+from ..core.observability import log_outbound
 from .feishu_token_cache import tenant_token_cache
 
 logger = logging.getLogger(__name__)
@@ -643,107 +644,134 @@ class FeishuClient:
         """
         token_refreshed = False
         for attempt in range(self.max_retries + 1):
+            started = time.perf_counter()
+            status_code: int | None = None
+            error_label: str | None = None
             try:
-                auth_token = token if token is not None else self._get_access_token()
-            except FeishuRateLimitError as exc:
-                if attempt >= self.max_retries:
+                try:
+                    auth_token = token if token is not None else self._get_access_token()
+                except FeishuRateLimitError as exc:
+                    error_label = "rate_limit"
+                    if attempt >= self.max_retries:
+                        raise
+                    self.sleep(self._backoff(attempt, exc.retry_after))
+                    continue
+                except FeishuError as exc:
+                    error_label = type(exc).__name__
+                    if exc.retryable and attempt < self.max_retries:
+                        self.sleep(self._backoff(attempt))
+                        continue
                     raise
-                self.sleep(self._backoff(attempt, exc.retry_after))
-                continue
-            except FeishuError as exc:
-                if exc.retryable and attempt < self.max_retries:
+                try:
+                    resp = self._http_client.request(
+                        method,
+                        endpoint,
+                        params=params,
+                        json=json,
+                        files=files,
+                        headers={"Authorization": f"Bearer {auth_token}"},
+                    )
+                except httpx.TimeoutException as exc:
+                    error_label = "timeout"
+                    if attempt >= self.max_retries:
+                        raise FeishuError("飞书接口请求超时", retryable=True) from exc
                     self.sleep(self._backoff(attempt))
                     continue
-                raise
-            try:
-                resp = self._http_client.request(
-                    method,
-                    endpoint,
-                    params=params,
-                    json=json,
-                    files=files,
-                    headers={"Authorization": f"Bearer {auth_token}"},
-                )
-            except httpx.TimeoutException as exc:
-                if attempt >= self.max_retries:
-                    raise FeishuError("飞书接口请求超时", retryable=True) from exc
-                self.sleep(self._backoff(attempt))
-                continue
-            except httpx.HTTPError as exc:
-                if attempt >= self.max_retries:
-                    raise FeishuError("飞书接口网络错误", retryable=True) from exc
-                self.sleep(self._backoff(attempt))
-                continue
+                except httpx.HTTPError as exc:
+                    error_label = "network_error"
+                    if attempt >= self.max_retries:
+                        raise FeishuError("飞书接口网络错误", retryable=True) from exc
+                    self.sleep(self._backoff(attempt))
+                    continue
 
-            if resp.status_code == 429:
-                if attempt >= self.max_retries:
-                    raise FeishuRateLimitError("飞书接口触发限流", self._retry_after(resp))
-                self.sleep(self._backoff(attempt, self._retry_after(resp)))
-                continue
+                status_code = resp.status_code
+                if resp.status_code == 429:
+                    error_label = "rate_limit"
+                    if attempt >= self.max_retries:
+                        raise FeishuRateLimitError(
+                            "飞书接口触发限流", self._retry_after(resp)
+                        )
+                    self.sleep(self._backoff(attempt, self._retry_after(resp)))
+                    continue
 
-            if resp.status_code >= 500:
-                if attempt >= self.max_retries:
-                    raise FeishuError(
-                        "飞书接口服务暂时不可用",
-                        retryable=True,
-                        status_code=resp.status_code,
-                    )
-                self.sleep(self._backoff(attempt, self._retry_after(resp)))
-                continue
+                if resp.status_code >= 500:
+                    error_label = "server_error"
+                    if attempt >= self.max_retries:
+                        raise FeishuError(
+                            "飞书接口服务暂时不可用",
+                            retryable=True,
+                            status_code=resp.status_code,
+                        )
+                    self.sleep(self._backoff(attempt, self._retry_after(resp)))
+                    continue
 
-            if (
-                resp.status_code in (401, 403)
-                and not token_refreshed
-                and token is None
-            ):
-                # Token 失效：强制刷新一次后重放原请求。
-                # ⚠️ 仅对**租户态** token 生效 —— 显式 token 无从刷新。
-                token_refreshed = True
-                self._access_token = None
-                self._token_expires_at = None
-                continue
-
-            try:
-                data = resp.json()
-            except ValueError as exc:
-                raise FeishuError("飞书接口返回了非法 JSON") from exc
-
-            if resp.status_code >= 400:
-                raise FeishuError(
-                    describe_feishu_error(
-                        data.get("code"), str(data.get("msg") or "飞书接口请求失败")
-                    ),
-                    code=data.get("code"),
-                    retryable=False,
-                    status_code=resp.status_code,
-                )
-            if data.get("code") != 0:
-                code = data.get("code")
-                message = describe_feishu_error(
-                    code, str(data.get("msg") or "飞书接口返回错误")
-                )
-                token_invalid = code in TOKEN_INVALID_ERROR_CODES
-                if token_invalid and not token_refreshed and token is None:
+                if (
+                    resp.status_code in (401, 403)
+                    and not token_refreshed
+                    and token is None
+                ):
+                    # Token 失效：强制刷新一次后重放原请求。
+                    # ⚠️ 仅对**租户态** token 生效 —— 显式 token 无从刷新。
+                    error_label = "token_refresh"
                     token_refreshed = True
                     self._access_token = None
                     self._token_expires_at = None
-                    # ⚠️⚠️ **必须同时作废进程级共享缓存**（FS-7）
-                    #
-                    # 共享缓存存在后，这里只清实例槽位**是不够的** ——
-                    # 下一次重试会从共享缓存里拿到**同一个已失效的 token**
-                    # ⇒ 重试再次 99991663 ⇒ 而 `token_refreshed` 已为 True
-                    # ⇒ 直接抛错 ⇒ **一次 token 失效导致整个请求失败**。
-                    #
-                    # ⇒ 共享槽位与实例槽位**必须一起作废**。
-                    if not self._transport_injected:
-                        tenant_token_cache.invalidate(self.app_id, self.app_secret)
                     continue
-                raise FeishuError(
-                    message,
-                    code=code,
-                    retryable=code in RETRYABLE_ERROR_CODES,
+
+                try:
+                    data = resp.json()
+                except ValueError as exc:
+                    error_label = "invalid_json"
+                    raise FeishuError("飞书接口返回了非法 JSON") from exc
+
+                if resp.status_code >= 400:
+                    error_label = f"http_{resp.status_code}"
+                    raise FeishuError(
+                        describe_feishu_error(
+                            data.get("code"), str(data.get("msg") or "飞书接口请求失败")
+                        ),
+                        code=data.get("code"),
+                        retryable=False,
+                        status_code=resp.status_code,
+                    )
+                if data.get("code") != 0:
+                    code = data.get("code")
+                    error_label = f"feishu_code_{code}"
+                    message = describe_feishu_error(
+                        code, str(data.get("msg") or "飞书接口返回错误")
+                    )
+                    token_invalid = code in TOKEN_INVALID_ERROR_CODES
+                    if token_invalid and not token_refreshed and token is None:
+                        token_refreshed = True
+                        self._access_token = None
+                        self._token_expires_at = None
+                        # ⚠️⚠️ **必须同时作废进程级共享缓存**（FS-7）
+                        #
+                        # 共享缓存存在后，这里只清实例槽位**是不够的** ——
+                        # 下一次重试会从共享缓存里拿到**同一个已失效的 token**
+                        # ⇒ 重试再次 99991663 ⇒ 而 `token_refreshed` 已为 True
+                        # ⇒ 直接抛错 ⇒ **一次 token 失效导致整个请求失败**。
+                        #
+                        # ⇒ 共享槽位与实例槽位**必须一起作废**。
+                        if not self._transport_injected:
+                            tenant_token_cache.invalidate(self.app_id, self.app_secret)
+                        continue
+                    raise FeishuError(
+                        message,
+                        code=code,
+                        retryable=code in RETRYABLE_ERROR_CODES,
+                    )
+                return data.get("data") or {}
+            finally:
+                log_outbound(
+                    target="feishu",
+                    method=method,
+                    path=endpoint,
+                    status=status_code,
+                    duration_ms=(time.perf_counter() - started) * 1000,
+                    attempt=attempt,
+                    error=error_label,
                 )
-            return data.get("data") or {}
 
         raise FeishuError("飞书接口请求失败", retryable=True)
 

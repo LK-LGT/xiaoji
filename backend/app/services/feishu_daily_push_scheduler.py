@@ -31,6 +31,7 @@ from typing import Any
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
+from ..core.observability import observed_job
 from ..domain.models import _now
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,7 @@ def _is_push_window(now: datetime) -> bool:
     return target <= now < target + timedelta(minutes=10)
 
 
+@observed_job("feishu-daily-push")
 def run_daily_push(day: str = "") -> dict[str, Any]:
     """执行一轮推送。
 

@@ -20,6 +20,7 @@ from typing import Any
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
+from ..core.observability import observed_job
 from . import feishu_workday_sync
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,7 @@ def _next_month(day: date) -> date:
     return date(day.year + (1 if day.month == 12 else 0), 1 if day.month == 12 else day.month + 1, 1)
 
 
+@observed_job("feishu-workday-sync")
 def run_once(today: date | None = None) -> dict[str, Any]:
     """同步当月 + 下月。失败只记录，不抛给调度线程。"""
     today = today or date.today()

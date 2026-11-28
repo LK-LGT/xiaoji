@@ -269,6 +269,18 @@ def dispatch_pending(db: Session, *, client: Any = None, limit: int = 50) -> int
             finally:
                 if own_client:
                     own_client.close()
+        # 逐条留痕：能用 outbox_id / event_key 把日志和业务记录对上。
+        # ⚠️ 不记录通知正文与接收人姓名 —— 只记内部 id 与状态。
+        logger.info(
+            "notification_dispatch outbox_id=%s scene=%s recipient=%s "
+            "attempt=%s status=%s reason=%s",
+            row.id,
+            row.scene,
+            row.employee_id,
+            row.attempts,
+            row.status,
+            row.skip_reason or row.last_error or "",
+        )
         db.commit()
     return sent
 
