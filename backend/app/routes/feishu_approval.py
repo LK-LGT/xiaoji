@@ -46,6 +46,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import settings
 from ..core.db import get_db
+from ..core.observability import log_exception
 from ..dependencies import get_current_user
 from ..domain.models import Employee
 from ..services import feishu_approval_sync, feishu_binding, feishu_event, plan_approval
@@ -312,7 +313,7 @@ async def receive_approval_event(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         db.rollback()
-        logger.exception("飞书审批回流异常")
+        log_exception(logger, "飞书审批回流异常", exc=exc)
         raise HTTPException(status_code=500, detail="审批回流失败") from exc
 
     db.commit()
@@ -357,7 +358,7 @@ def trigger_reflow(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         db.rollback()
-        logger.exception("手工审批回流失败")
+        log_exception(logger, "手工审批回流失败", exc=exc)
         raise HTTPException(status_code=502, detail=f"飞书接口调用失败：{exc}") from exc
     finally:
         client.close()
@@ -509,7 +510,7 @@ def create_binding(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         db.rollback()
-        logger.exception("绑定失败")
+        log_exception(logger, "绑定失败", exc=exc)
         raise HTTPException(status_code=409, detail="绑定失败（可能与既有绑定冲突）") from exc
 
     db.commit()
@@ -568,6 +569,6 @@ def compensation_run(
     try:
         result = run_compensation()
     except Exception as exc:  # noqa: BLE001
-        logger.exception("手工触发审批补偿失败")
+        log_exception(logger, "手工触发审批补偿失败", exc=exc)
         raise HTTPException(status_code=503, detail="审批补偿执行失败") from exc
     return {"code": 0, "data": result}

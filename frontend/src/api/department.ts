@@ -14,7 +14,6 @@ import type {
   ExportTask,
   ExportTaskCreatePayload,
   LedgerItem,
-  MetricItem,
   OrgNode,
   PerformanceActionPayload,
 } from './performance'
@@ -96,12 +95,6 @@ export interface DepartmentDayPlanReview {
   departmentComment: string
   departmentReviewerName: string
   departmentReviewedAt?: string
-}
-
-export interface DepartmentDashboard {
-  metrics: MetricItem[]
-  summaries: DepartmentSummary[]
-  urgentTodos: TodoItem[]
 }
 
 export type DepartmentEmployeeSummary = LeaderEmployeeSummary
@@ -360,10 +353,6 @@ export interface ScoreSimulationPayload {
 
 export function getDepartmentOrgTreeApi() {
   return http.get<unknown, OrgNode[]>('/department/org-tree')
-}
-
-export function getDepartmentDashboardApi(params?: Record<string, unknown>) {
-  return http.get<unknown, DepartmentDashboard>('/department/dashboard', { params })
 }
 
 export function listProjectMonthPlanPackagesApi(params?: Record<string, unknown>) {

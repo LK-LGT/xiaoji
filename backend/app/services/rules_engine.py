@@ -34,6 +34,7 @@
 import logging
 import time
 
+from ..core.observability import log_exception
 from ..schemas_block4 import (
     CalculationDetail,
     NormalizedMetricDetail,
@@ -522,6 +523,6 @@ class RulesEngine:
 
             return detail
 
-        except Exception as e:
-            self.logger.error(f"[规则引擎] 执行失败: {e}", exc_info=True)
+        except Exception as exc:
+            log_exception(self.logger, "[规则引擎] 执行失败", exc=exc)
             raise

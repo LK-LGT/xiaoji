@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import settings
 from ..core.db import get_db
+from ..core.observability import log_exception
 from ..dependencies import get_current_user
 from ..domain.models import Employee, OrgChangeQueue
 from ..exceptions import PermissionDenied
@@ -154,7 +155,7 @@ async def receive_contact_event(
     except Exception as exc:
         # ⚠️ 入队失败必须报错（5xx），让飞书**重推** ——
         #    静默返回 200 就等于丢事件。
-        logger.exception("通讯录事件入队失败: %s", exc)
+        log_exception(logger, "通讯录事件入队失败: %s", exc, exc=exc)
         raise HTTPException(status_code=500, detail="事件入队失败") from exc
 
     if not created:

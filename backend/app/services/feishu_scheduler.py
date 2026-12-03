@@ -35,7 +35,7 @@ from typing import Any
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
-from ..core.observability import observed_job
+from ..core.observability import log_exception, observed_job
 from ..services.feishu_sync_tasks import (
     JOB_NAME,
     SyncAlreadyRunningError,
@@ -320,8 +320,8 @@ def _run_once(
     try:
         with _lock:
             submitted = run_scheduled_sync()
-    except Exception:  # pragma: no cover - 兜底，调度线程不能死
-        logger.exception("定时同步轮次异常")
+    except Exception as exc:  # pragma: no cover - 兜底，调度线程不能死
+        log_exception(logger, "定时同步轮次异常", exc=exc)
         submitted = False
 
     finished_at = _now()
@@ -383,8 +383,8 @@ def _maybe_alert_scheduler_failures() -> None:
                 mark_notification(db, alert, success=success)
         finally:
             db.close()
-    except Exception:  # pragma: no cover - 告警旁路兜底
-        logger.warning("生成调度器失败告警失败（不影响调度）", exc_info=True)
+    except Exception as exc:  # pragma: no cover - 告警旁路兜底
+        log_exception(logger, "生成调度器失败告警失败（不影响调度）", exc=exc)
 
 
 def start_scheduler() -> None:

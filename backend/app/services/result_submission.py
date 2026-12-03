@@ -38,6 +38,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..core.config import BACKEND_ROOT
+from ..core.observability import log_exception
 from ..domain.models import (
     Employee,
     MonthPlan,
@@ -116,11 +118,19 @@ _MIME_TO_EXTENSIONS: dict[str, tuple[str, ...]] = {
 #: 单文件大小上限（MB）。
 MAX_FILE_SIZE_MB = 20
 
-#: 证据文件落盘根目录。默认放在仓库的 `data/evidence` 下。
+#: 证据文件落盘根目录 —— **必须与知识库/导出同根**（``BACKEND_ROOT/data``）。
+#:
+#: ⚠️ 2026-12-03 修正：这里原先用 ``Path(__file__).resolve().parents[3]``，
+#: 本地解析成 ``<repo>/data/evidence``（与 ``BACKEND_ROOT/data`` 不是同一个根），
+#: 容器里更会解析成 ``/data/evidence`` —— 而 ``backend/Dockerfile`` 的卷是
+#: ``/app/data`` ⇒ **证据附件不在任何卷里**，容器重建即全部丢失，而数据库里
+#: ``result_evidence.storage_path`` 仍指向不存在的文件。
+#:
+#: 仍可用 ``RESULT_EVIDENCE_DIR`` 覆盖（测试与多机部署用）。
 EVIDENCE_DIR = Path(
     os.environ.get(
         "RESULT_EVIDENCE_DIR",
-        str(Path(__file__).resolve().parents[3] / "data" / "evidence"),
+        str(BACKEND_ROOT / "data" / "evidence"),
     )
 )
 
@@ -671,8 +681,8 @@ def _try_materialize(db: Session, result: Result) -> None:
         materialization.materialize_result(db, result)
     except materialization.MaterializationError as exc:
         logger.warning("成果 %s 物化为证据失败（不影响审批）：%s", result.id, exc.message)
-    except Exception:  # noqa: BLE001 —— 物化是附加动作，绝不能拖垮审批
-        logger.exception("成果 %s 物化为证据时发生未预期错误（不影响审批）", result.id)
+    except Exception as exc:  # noqa: BLE001 —— 物化是附加动作，绝不能拖垮审批
+        log_exception(logger, "成果 %s 物化为证据时发生未预期错误（不影响审批）", result.id, exc=exc)
 
 
 def _try_refresh_execution_rate(db: Session, result: Result) -> None:
@@ -686,8 +696,8 @@ def _try_refresh_execution_rate(db: Session, result: Result) -> None:
 
     try:
         plan_execution_metric.refresh_after_result_approval(db, result)
-    except Exception:  # noqa: BLE001 —— 指标重算是附加动作，绝不能拖垮审批
-        logger.exception("成果 %s 审批后重算计划执行率失败（不影响审批）", result.id)
+    except Exception as exc:  # noqa: BLE001 —— 指标重算是附加动作，绝不能拖垮审批
+        log_exception(logger, "成果 %s 审批后重算计划执行率失败（不影响审批）", result.id, exc=exc)
 
 
 def reject_result(

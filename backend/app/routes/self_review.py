@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from .. import dependencies, exceptions
 from ..core.db import get_db
+from ..core.observability import log_exception
 from ..domain.models import AssessmentRecord, Employee
 from ..schemas_self_review import (
     SelfReviewDraftRequest,
@@ -290,7 +291,7 @@ async def submit_self_review(
         ) from exc
 
     except Exception as exc:
-        logger.error(f"[POST /...] Unexpected error: {exc}", exc_info=True)
+        log_exception(logger, f"[POST /...] Unexpected error: {exc}", exc=exc)
         db.rollback()
         raise HTTPException(
             status_code=500,

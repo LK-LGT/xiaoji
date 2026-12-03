@@ -31,7 +31,7 @@ from typing import Any
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
-from ..core.observability import observed_job
+from ..core.observability import log_exception, observed_job
 from ..domain.models import _now
 
 logger = logging.getLogger(__name__)
@@ -132,7 +132,7 @@ def run_daily_push(day: str = "") -> dict[str, Any]:
         return result
     except Exception as exc:
         db.rollback()
-        logger.exception("每日填报推送异常")
+        log_exception(logger, "每日填报推送异常", exc=exc)
         _set_state(last_result="error", last_error=str(exc)[:500])
         raise
     finally:
@@ -168,8 +168,8 @@ def _loop() -> None:
                     consecutive_failures=0,
                 )
                 logger.info("每日填报推送完成: %s", result)
-        except Exception:  # pragma: no cover - 兜底，调度线程不能死
-            logger.exception("每日填报推送轮次异常")
+        except Exception as exc:  # pragma: no cover - 兜底，调度线程不能死
+            log_exception(logger, "每日填报推送轮次异常", exc=exc)
             _set_state(
                 last_result="error",
                 consecutive_failures=int(_state.get("consecutive_failures") or 0) + 1,

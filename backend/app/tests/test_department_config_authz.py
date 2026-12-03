@@ -332,3 +332,18 @@ def test_普通员工不能拉全员通讯录(client, org):
 def test_HR可以拉用户列表(client, org):
     resp = client.get("/v1/system/users", headers=_headers("E_HR"))
     assert resp.status_code == 200, resp.text
+
+
+def test_普通员工不能拉员工管理列表(client, org):
+    """``/v1/system/employees`` 与 ``/v1/system/users`` 同口径，必须挡普通员工。
+
+    2026-11-28 全量验收发现：该端点只挂 ``get_current_user``，
+    任何在职员工都能拉全员姓名 / 部门 / 直属负责人 / 账号状态。
+    """
+    resp = client.get("/v1/system/employees", headers=_headers("E_A_EMP"))
+    assert resp.status_code == 403, resp.text
+
+
+def test_HR可以拉员工管理列表(client, org):
+    resp = client.get("/v1/system/employees", headers=_headers("E_HR"))
+    assert resp.status_code == 200, resp.text

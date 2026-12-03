@@ -65,6 +65,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import settings
 from ..core.db import get_db
+from ..core.observability import log_exception
 from ..domain.bot_models import BotSession
 from ..domain.models import Employee
 from ..services import feishu_bot, feishu_card, feishu_event, feishu_intent
@@ -1520,9 +1521,9 @@ async def _handle_daily_metric_submit(
                 kind="count" if all(code in COUNT_METRIC_CODES for _, _, code in saved) else "rate",
             ),
         )
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
         # ⚠️ **回执发不出去 ≠ 填报失败** —— 数据已经落库了。
-        logger.warning("每日填报回执卡发送失败（数据已保存）", exc_info=True)
+        log_exception(logger, "每日填报回执卡发送失败（数据已保存）", exc=exc)
 
     return {"code": 0, "message": "今日数据已提交"}
 
@@ -1727,9 +1728,9 @@ async def _handle_leader_metric_submit(
                 kind="rate",
             ),
         )
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
         # ⚠️ **回执发不出去 ≠ 填报失败** —— 数据已经落库了。
-        logger.warning("主管效果指标回执卡发送失败（数据已保存）", exc_info=True)
+        log_exception(logger, "主管效果指标回执卡发送失败（数据已保存）", exc=exc)
 
     return {"code": 0, "message": "效果指标已提交"}
 
@@ -2005,9 +2006,9 @@ async def receive_bot_event_body(db: Session, body: dict[str, Any]) -> dict[str,
             # ⚠️ 其他事件类型**返回成功并忽略** —— 报错会让飞书反复重推。
             logger.info("飞书机器人事件类型未处理：%s", event_type or "-")
             result = {"code": 0, "message": "事件类型未处理"}
-    except Exception:
+    except Exception as exc:
         db.rollback()
-        logger.exception("飞书机器人事件处理异常")
+        log_exception(logger, "飞书机器人事件处理异常", exc=exc)
         raise HTTPException(status_code=500, detail="机器人事件处理失败") from None
 
     # ── 记流水（幂等键）──────────────────────────────────────
@@ -2093,9 +2094,9 @@ async def receive_card_action(
 
     try:
         result = await _handle_card_action(db, client, body, event_id=event_id)
-    except Exception:
+    except Exception as exc:
         db.rollback()
-        logger.exception("飞书机器人卡片回调处理异常")
+        log_exception(logger, "飞书机器人卡片回调处理异常", exc=exc)
         raise HTTPException(status_code=500, detail="卡片回调处理失败") from None
 
     if event_id:

@@ -18,6 +18,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -88,8 +90,13 @@ def seeded(db):
         ))
     db.add(HrDepartmentConfig(department_id="D_HR", active=True))
 
+    # ⚠️ 周期必须取**当前月**：测试里的问句含「这个月」，
+    #    ``conversation.parse_period`` 会把它解析成当前月，
+    #    与写死的 "202611" 不一致 ⇒ 每月 1 号开始整组用例都会 400
+    #    （2026-12-03 实测：跨月后 5 例集体失败）。
+    _now_period = datetime.now().strftime("%Y%m")
     task = AssessmentTask(
-        id="T1", name="2026-11 月度考核", period="202611",
+        id="T1", name=f"{_now_period} 月度考核", period=_now_period,
         department_id="D_SALES", status="published",
     )
     db.add(task)

@@ -29,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
+from ..core.observability import log_exception
 from ..domain.baidu_pan_models import (
     BaiduPanCount,
     BaiduPanSyncBatch,
@@ -280,7 +281,7 @@ class BaiduPanService:
             self.db.flush()
             return batch
         except Exception as exc:
-            logger.exception("百度网盘取数失败")
+            log_exception(logger, "百度网盘取数失败", exc=exc)
             batch.status = "failed"
             batch.error_message = str(exc)[:1000]
             batch.finished_at = datetime.now()

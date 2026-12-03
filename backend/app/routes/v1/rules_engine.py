@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from ... import exceptions
 from ...core.db import get_db
+from ...core.observability import log_exception
 from ...dependencies import get_current_user
 from ...domain.enums import RecordStatus
 from ...domain.models import AssessmentRecord, AssessmentTask, Employee
@@ -324,7 +325,7 @@ async def execute_rules_engine(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error("[规则引擎] 系统异常: %s", e, exc_info=True)
+        log_exception(logger, "[规则引擎] 系统异常: %s", e, exc=e)
         raise HTTPException(
             status_code=500,
             detail={

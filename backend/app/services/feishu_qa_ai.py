@@ -36,6 +36,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..core.observability import log_exception
 from ..domain.models import AssessmentRecord, AssessmentTask, Employee
 from . import feishu_qa, qa_chat_service
 from .conversation import ConversationState
@@ -249,13 +250,13 @@ async def answer_ai(
         # ⚠️ 权限类错误（无权查该任务等）—— **不能**降级成规则型回答，
         #    否则会绕过权限检查！直接抛出。
         raise
-    except Exception:
+    except Exception as exc:
         # ⚠️ AI 链路整体异常 → 降级到规则型回答（不抛给用户）。
-        logger.exception("飞书 AI 问答异常，回落到规则型回答")
+        log_exception(logger, "飞书 AI 问答异常，回落到规则型回答", exc=exc)
         try:
             text = feishu_qa.answer(db, employee, question, resolved_period)
-        except Exception:
-            logger.exception("规则型回落也失败")
+        except Exception as exc:
+            log_exception(logger, "规则型回落也失败", exc=exc)
             text = "查询失败，请稍后重试，或到网页后台「绩效问答」查看明细。"
         return FeishuQaOutcome(
             text=text,
@@ -271,8 +272,8 @@ async def answer_ai(
         #    但飞书卡片展示规则型回答更紧凑、更可读。
         try:
             text = feishu_qa.answer(db, employee, question, resolved_period)
-        except Exception:
-            logger.exception("规则型回落也失败")
+        except Exception as exc:
+            log_exception(logger, "规则型回落也失败", exc=exc)
             text = result.answer
         return FeishuQaOutcome(
             text=text,

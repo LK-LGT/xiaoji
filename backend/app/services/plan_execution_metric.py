@@ -54,6 +54,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..core.observability import log_exception
 from ..domain.models import (
     DayPlan,
     Employee,
@@ -733,6 +734,6 @@ def refresh_after_result_approval(db: Session, result: Result) -> float | None:
     try:
         value, _written = refresh_execution_rate_metric(db, result.owner_id, period)
         return value
-    except Exception:  # noqa: BLE001 —— 执行率是附加产物，绝不能拖垮审批
-        logger.exception("成果 %s 审批后重算计划执行率失败（不影响审批）", result.id)
+    except Exception as exc:  # noqa: BLE001 —— 执行率是附加产物，绝不能拖垮审批
+        log_exception(logger, "成果 %s 审批后重算计划执行率失败（不影响审批）", result.id, exc=exc)
         return None

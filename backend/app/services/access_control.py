@@ -19,6 +19,7 @@ from enum import StrEnum
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..core.observability import log_exception
 from ..domain.models import (
     Department,
     Employee,
@@ -523,8 +524,8 @@ def build_access_context(db: Session, employee: Employee) -> AccessContext:
         from .delegation_service import delegated_employee_ids
 
         delegated_ids = set(delegated_employee_ids(db, delegate_id=employee.id))
-    except Exception:  # pragma: no cover - 委托表缺失时不影响既有权限
-        logger.warning("读取代理授权失败（按无委托处理）", exc_info=True)
+    except Exception as exc:  # pragma: no cover - 委托表缺失时不影响既有权限
+        log_exception(logger, "读取代理授权失败（按无委托处理）", exc=exc)
 
     # ✅ 位置正确：此时 ``delegated_ids`` / ``direct_report_ids`` /
     #    ``reporting_line_ids`` / ``managed_department_ids`` / ``is_hr`` /

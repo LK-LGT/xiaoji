@@ -20,7 +20,7 @@ from typing import Any
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
-from ..core.observability import observed_job
+from ..core.observability import log_exception, observed_job
 from . import feishu_workday_sync
 
 logger = logging.getLogger(__name__)
@@ -86,7 +86,7 @@ def run_once(today: date | None = None) -> dict[str, Any]:
                 )
                 results.append(report)
             except Exception as exc:  # noqa: BLE001 - 单月失败不阻断另一月
-                logger.exception("飞书排班同步失败：%s", period)
+                log_exception(logger, "飞书排班同步失败：%s", period, exc=exc)
                 results.append({"period": period, "status": "FAILED", "error": str(exc)})
     finally:
         session.close()
@@ -119,7 +119,7 @@ def _loop() -> None:
                     last_error=str(exc),
                     last_run_date=now.date().isoformat(),
                 )
-                logger.exception("飞书排班同步调度失败")
+                log_exception(logger, "飞书排班同步调度失败", exc=exc)
         _stop_event.wait(_TICK_SECONDS)
 
 

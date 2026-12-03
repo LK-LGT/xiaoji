@@ -42,6 +42,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..core.db import get_db
+from ..core.observability import log_exception
 from ..dependencies import get_current_user
 from ..domain.models import Employee
 from ..domain.pan_workload_models import (
@@ -841,7 +842,7 @@ def trigger_collect(
         db.commit()
     except Exception as exc:  # noqa: BLE001
         db.rollback()
-        logger.exception("手动采集失败")
+        log_exception(logger, "手动采集失败", exc=exc)
         raise HTTPException(status_code=502, detail=f"采集失败：{exc}") from exc
     return result
 

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import settings
 from ..core.db import get_db
+from ..core.observability import log_exception
 from ..domain.models import Employee, FeishuIdentity, SystemAdmin
 from ..services import password_hasher
 from ..services.access_control import build_access_context
@@ -515,13 +516,11 @@ def _upgrade_legacy_password(db: Session, employee: Employee, password: str) -> 
         logger.info(
             "员工 %s 已从明文口令迁移到哈希，并标记强制改密", employee.id
         )
-    except Exception:  # pragma: no cover - 补写失败不该让用户登不进去
+    except Exception as exc:  # pragma: no cover - 补写失败不该让用户登不进去
         db.rollback()
-        logger.exception(
-            "明文口令迁移为哈希失败 employee=%s —— 该账号仍可继续用弱口令登录，"
+        log_exception(logger, "明文口令迁移为哈希失败 employee=%s —— 该账号仍可继续用弱口令登录，"
             "需人工介入（BUG-R4-01 回归观察点）",
-            employee.id,
-        )
+            employee.id, exc=exc)
 
 
 def _generate_token(user_id: str, username: str, token_version: int = 1) -> tuple[str, str]:
@@ -981,11 +980,11 @@ async def change_password(
     employee.token_version = int(employee.token_version or 1) + 1
     try:
         db.commit()
-    except Exception:
+    except Exception as exc:
         # ⚠️ 不回滚的话，Session 里挂着一个「密码已改、版本已递增」的脏状态，
         #    后续任何一次隐式 flush 都会把半成品写进库 —— 用户的密码就废了。
         db.rollback()
-        logger.exception("修改密码失败 employee=%s", employee.id)
+        log_exception(logger, "修改密码失败 employee=%s", employee.id, exc=exc)
         raise HTTPException(status_code=500, detail="修改密码失败，请稍后重试")
     logger.info("员工 %s 修改密码成功，token_version → %s", employee.id, employee.token_version)
 

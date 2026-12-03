@@ -20,6 +20,7 @@ from . import dependencies, exceptions, schemas
 from .core import observability
 from .core.config import settings
 from .core.db import get_db, init_db
+from .core.observability import log_exception
 from .domain.enums import SubmitSource
 from .domain.models import (
     AssessmentRecord,
@@ -554,8 +555,7 @@ try:
         except exceptions.DataValidationError as exc:
             raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.message}) from exc
         except Exception as exc:
-            import logging
-            logging.getLogger(__name__).error(f"Error: {exc}", exc_info=True)
+            log_exception(logger, "自评接口未预期异常", exc=exc)
             db.rollback()
             raise HTTPException(status_code=500, detail={"code": "INTERNAL_ERROR", "message": "服务器内部错误"}) from exc
 
@@ -1216,12 +1216,32 @@ def create_assessment_task(
         ) from exc
 
 
+def _require_task_admin(db: Session, current_user: Employee) -> None:
+    """只有 HR / 管理员能发起考核任务、批量开通记录（2026-12-03 越权修复）。
+
+    ⚠️ **为什么必须收紧**
+    这两个端点过去只挂「已登录」：任意普通员工可以给任意部门 / 任意
+    ``owner_id`` 建任务并冻结配置快照，也可以给任意任务批量刷出考核记录。
+    它们「经 nginx 不可达」（nginx 把 ``/api/`` 重写到 ``/v1/``），
+    但 ``docker-compose.yml`` 把 8000 端口映射到宿主机，直连即可打。
+
+    口径与 ``/v1/assessment/tasks`` 一致：只认权限
+    ``MANAGE_SYSTEM_CONFIG``（HR 与管理员都有），不认角色名。
+    """
+    from .services.access_control import PermissionAction, build_access_context
+
+    context = build_access_context(db, current_user)
+    if PermissionAction.MANAGE_SYSTEM_CONFIG not in context.permissions:
+        raise HTTPException(status_code=403, detail="只有 HR 或管理员可以发起考核任务")
+
+
 @app.post("/api/tasks")
 def create_task(
     req: CreateTaskReq,
     current_user: Employee = Depends(dependencies.get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    _require_task_admin(db, current_user)
     try:
         task = review_service.create_task(
             db,
@@ -1242,6 +1262,7 @@ def open_records(
     current_user: Employee = Depends(dependencies.get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    _require_task_admin(db, current_user)
     try:
         recs = review_service.open_records(db, task_id)
     except NotFound as exc:
@@ -1733,10 +1754,8 @@ def submit_manager_review(
                 "rating": persisted.rating,
             }
         except Exception as exc:
-            logger.error(
-                "主管评分已提交，但规则引擎算分失败 record=%s: %s",
-                record_id, exc, exc_info=True,
-            )
+            log_exception(logger, "主管评分已提交，但规则引擎算分失败 record=%s: %s",
+                record_id, exc, exc=exc)
             score_info = {"scored": False, "scoring_error": str(exc)}
 
         db.commit()

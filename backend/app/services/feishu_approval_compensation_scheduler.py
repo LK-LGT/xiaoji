@@ -27,7 +27,7 @@ from typing import Any
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
-from ..core.observability import observed_job
+from ..core.observability import log_exception, observed_job
 from ..domain.models import _now
 
 logger = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ def run_compensation() -> dict[str, Any]:
         return _run_compensation_with(db)
     except Exception as exc:
         db.rollback()
-        logger.exception("飞书审批补偿异常")
+        log_exception(logger, "飞书审批补偿异常", exc=exc)
         _set_state(last_result="error", last_error=str(exc)[:500])
         raise
     finally:
@@ -126,8 +126,8 @@ def _run_once() -> None:
         if locked:
             try:
                 release_job_lock(db, JOB_NAME, holder_id)
-            except Exception:  # pragma: no cover - 释放失败不能炸调度器
-                logger.warning("释放飞书审批补偿分布式锁失败", exc_info=True)
+            except Exception as exc:  # pragma: no cover - 释放失败不能炸调度器
+                log_exception(logger, "释放飞书审批补偿分布式锁失败", exc=exc)
         db.close()
 
 
@@ -172,8 +172,8 @@ def _loop() -> None:
                     run_count=int(_state.get("run_count") or 0) + 1,
                     consecutive_failures=0,
                 )
-        except Exception:  # pragma: no cover - 兜底，调度线程不能死
-            logger.exception("飞书审批补偿轮次异常")
+        except Exception as exc:  # pragma: no cover - 兜底，调度线程不能死
+            log_exception(logger, "飞书审批补偿轮次异常", exc=exc)
             _set_state(
                 last_result="error",
                 consecutive_failures=int(_state.get("consecutive_failures") or 0) + 1,

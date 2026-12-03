@@ -24,6 +24,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from ...core.db import get_db
+from ...core.observability import log_exception
 from ...dependencies import get_current_user
 from ...domain.models import Department, Employee
 from ...services import password_hasher, system_views
@@ -40,7 +41,7 @@ def _ok(data: Any) -> dict:
     return {"code": 0, "data": data}
 
 
-def _require_employee_admin(db: Session, current_user: Employee) -> None:
+def require_employee_admin(db: Session, current_user: Employee) -> None:
     """🔴 要求「员工管理」权限（HR / 系统管理员），否则 403。
 
     ⚠️ **为什么必须有这道闸（2026-11-26 实测的真实越权）**
@@ -145,7 +146,7 @@ async def list_users(
     ⚠️ **2026-11-27：仅 HR / 系统管理员可拉全员通讯录**
     该接口返回手机号、邮箱、直属负责人与角色 ⇒ 不能对任意登录用户开放。
     """
-    _require_employee_admin(db, current_user)
+    require_employee_admin(db, current_user)
     return _ok(
         system_views.list_user_items(
             db,
@@ -180,7 +181,7 @@ async def register_employee(
     ⇒ ``roleId`` 只做**合法性校验**（必须是规范角色码），
     不写入任何「用户→角色」表 —— 那张表不存在，建了也是摆设。
     """
-    _require_employee_admin(db, current_user)
+    require_employee_admin(db, current_user)
 
     real_name = str(payload.get("realName") or "").strip()
     mobile = str(payload.get("mobile") or "").strip()
@@ -239,9 +240,9 @@ async def register_employee(
     db.add(employee)
     try:
         db.commit()
-    except Exception:
+    except Exception as exc:
         db.rollback()
-        logger.exception("注册员工失败")
+        log_exception(logger, "注册员工失败", exc=exc)
         raise HTTPException(status_code=500, detail="注册员工失败，请稍后重试")
 
     db.refresh(employee)
@@ -277,7 +278,7 @@ async def update_user(
     而前端弹「员工信息已保存」⇒ 假成功。
     ⇒ 现在真正落库并返回**更新后**的真实条目。
     """
-    _require_employee_admin(db, current_user)
+    require_employee_admin(db, current_user)
 
     employee = db.get(Employee, user_id)
     if employee is None:
@@ -339,9 +340,9 @@ async def update_user(
 
     try:
         db.commit()
-    except Exception:
+    except Exception as exc:
         db.rollback()
-        logger.exception("更新员工失败 employee=%s", user_id)
+        log_exception(logger, "更新员工失败 employee=%s", user_id, exc=exc)
         raise HTTPException(status_code=500, detail="保存失败，请稍后重试")
 
     db.refresh(employee)
@@ -365,7 +366,7 @@ async def change_user_status(
     ⇒ 现在真正改 ``account_status``，并**吊销已签发的 Token**
     （否则停用后旧 Token 仍能访问，等于没停用）。
     """
-    _require_employee_admin(db, current_user)
+    require_employee_admin(db, current_user)
 
     employee = db.get(Employee, user_id)
     if employee is None:
@@ -386,9 +387,9 @@ async def change_user_status(
         employee.token_version = int(employee.token_version or 1) + 1
         try:
             db.commit()
-        except Exception:
+        except Exception as exc:
             db.rollback()
-            logger.exception("更新账号状态失败 employee=%s", user_id)
+            log_exception(logger, "更新账号状态失败 employee=%s", user_id, exc=exc)
             raise HTTPException(status_code=500, detail="更新失败，请稍后重试")
 
     db.refresh(employee)
@@ -420,7 +421,7 @@ async def reset_user_password(
     （含 HR / 管理员）的密码，并拿到明文初始口令 ⇒ **完整账号接管**。
     ⇒ 现在要求 ``MANAGE_EMPLOYEES``（HR / 系统管理员）。
     """
-    _require_employee_admin(db, current_user)
+    require_employee_admin(db, current_user)
 
     employee = db.get(Employee, user_id)
     if employee is None:
@@ -442,9 +443,9 @@ async def reset_user_password(
 
     try:
         db.commit()
-    except Exception:
+    except Exception as exc:
         db.rollback()
-        logger.exception("重置密码失败 employee=%s", user_id)
+        log_exception(logger, "重置密码失败 employee=%s", user_id, exc=exc)
         raise HTTPException(status_code=500, detail="重置密码失败，请稍后重试")
 
     logger.info("管理员重置了员工 %s 的密码，token_version → %s", user_id, employee.token_version)
@@ -484,7 +485,7 @@ async def import_users(
     ⚠️ **失败不中断整批** —— 逐行 try/except，最后统一回滚**本行**，
     保证「一行错、其余照进」。
     """
-    _require_employee_admin(db, current_user)
+    require_employee_admin(db, current_user)
 
     raw = await file.read()
     rows = _parse_user_rows(raw, file.filename or "")
@@ -623,7 +624,7 @@ async def download_user_import_template(
     ⚠️ **2026-11-26：原实现直接 404** —— 前端「下载模板」按钮必然失败。
     ⇒ 现在返回**真模板**（含表头 + 一行示例 + 部门/负责人 ID 提示）。
     """
-    _require_employee_admin(db, current_user)
+    require_employee_admin(db, current_user)
 
     departments = db.query(Department).order_by(Department.name).all()
     dept_hint = "；".join(f"{d.id}={d.name}" for d in departments[:20]) or "（暂无部门）"
@@ -664,7 +665,7 @@ async def export_users(
     含密码哈希等敏感字段的导出会变成新的泄漏面
     ⇒ 只导出管理员真正要用的：姓名 / 账号 / 部门 / 岗位 / 状态 / 角色。
     """
-    _require_employee_admin(db, current_user)
+    require_employee_admin(db, current_user)
 
     employees = db.query(Employee).order_by(Employee.name).all()
     output = io.StringIO(newline="")

@@ -53,11 +53,14 @@ _FACTORY_INSTALLED = False
 _CREDENTIAL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Authorization: Bearer xxx / Authorization=xxx
     (re.compile(r"(?i)(authorization\s*[:=]\s*)(?:bearer\s+)?\S+"), r"\1***"),
-    # app_secret / access_token / api_key / password ...
+    # app_secret / access_token / token / api_key / password / signature ...
+    # ⚠️ 2026-12-03：原先没有裸 ``token`` / ``signature`` / ``encrypt_key``，
+    # 导致 ``token=SECRET-xxx`` 原样进日志（飞书/网盘异常里很常见）。
     (
         re.compile(
             r"(?i)((?:app[_-]?secret|tenant[_-]?access[_-]?token|access[_-]?token"
-            r"|refresh[_-]?token|api[_-]?key|password|secret)\s*[:=]\s*)\S+"
+            r"|refresh[_-]?token|token|api[_-]?key|secret[_-]?key|encrypt[_-]?key"
+            r"|password|secret|signature)\s*[:=]\s*)\S+"
         ),
         r"\1***",
     ),
@@ -217,6 +220,32 @@ def safe_exception_text(exc: BaseException, limit: int = 4000) -> str:
     if len(text) > limit:
         text = text[:limit] + "…(truncated)"
     return text
+
+
+def log_exception(
+    logger: logging.Logger,
+    msg: str,
+    *args: object,
+    exc: BaseException | None = None,
+    level: int = logging.ERROR,
+) -> None:
+    """记录异常，**不用** ``exc_info``（2026-12-03）。
+
+    等价于 ``logger.exception(msg, *args)``，但异常文本先过
+    :func:`safe_exception_text`（格式化 + 脱敏 + 截断）再作为普通消息拼接。
+    ⇒ 日志里仍然有完整堆栈（便于排障），但不会再出现 token / 手机号 / open_id。
+
+    用法::
+
+        except Exception as exc:
+            log_exception(logger, "飞书同步失败", exc=exc)
+    """
+    detail = safe_exception_text(exc) if exc is not None else "unknown"
+    try:
+        rendered = msg % args if args else msg
+    except (TypeError, ValueError):  # 消息里本来就有 % 字面量
+        rendered = f"{msg} {args}"
+    logger.log(level, "%s | error=%s", rendered, detail)
 
 
 def safe_message(text: str | None, limit: int = 500) -> str:

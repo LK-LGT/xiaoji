@@ -33,6 +33,7 @@ from httpx import HTTPStatusError
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
+from ..core.observability import log_exception
 from ..domain.models import Employee
 from ..services.agent_tool_token import issue_agent_tool_token
 
@@ -200,8 +201,8 @@ async def call_plan_agent(
             allow=effective_tools,
             scope=scope,
         )
-    except Exception:
-        logger.warning("计划助手工具令牌签发失败", exc_info=True)
+    except Exception as exc:
+        log_exception(logger, "计划助手工具令牌签发失败", exc=exc)
         return _degraded_result("计划助手令牌签发失败")
 
     # ⚠️ 智能体服务会在**回调本进程**取工具数据。
@@ -241,12 +242,10 @@ async def call_plan_agent(
         #
         # ⇒ 422 是**我们的 bug**，不是对方挂了 —— 必须打出来、说清楚。
         if isinstance(exc, HTTPStatusError) and exc.response.status_code == 422:
-            logger.error(
-                "计划助手请求体契约不匹配（422）—— period=%r plan_type=%r",
-                period, plan_type, exc_info=True,
-            )
+            log_exception(logger, "计划助手请求体契约不匹配（422）—— period=%r plan_type=%r",
+                period, plan_type, exc=exc)
             return _degraded_result("AI 服务请求参数不被接受（契约不匹配）")
-        logger.warning("计划助手智能体调用失败", exc_info=True)
+        log_exception(logger, "计划助手智能体调用失败", exc=exc)
         return _degraded_result("AI 服务暂不可用")
 
     return _normalize_response(raw)

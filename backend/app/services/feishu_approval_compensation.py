@@ -37,6 +37,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..core.observability import log_exception
 from ..domain.plan_models import PlanFeishuBinding
 
 logger = logging.getLogger(__name__)
@@ -202,7 +203,7 @@ def compensate_once(
         db.rollback()
         result.failed += 1
         result.errors.append(f"提交失败: {exc}")
-        logger.warning("飞书审批补偿提交失败", exc_info=True)
+        log_exception(logger, "飞书审批补偿提交失败", exc=exc)
 
     logger.info(
         "飞书审批补偿完成：扫描=%s 补偿=%s 更新=%s 跳过=%s 失败=%s",

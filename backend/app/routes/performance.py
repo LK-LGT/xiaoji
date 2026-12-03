@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..core.db import get_db
+from ..core.observability import log_exception
 from ..dependencies import get_current_user
 from ..domain.models import (
     AssessmentRecord,
@@ -358,7 +359,7 @@ def create_performance_task(
         raise
     except Exception as e:
         db.rollback()
-        logger.exception(f"创建考核任务失败: {e}")
+        log_exception(logger, f"创建考核任务失败: {e}", exc=e)
         raise HTTPException(status_code=500, detail=f"服务器错误: {str(e)}")
 
 
@@ -527,7 +528,7 @@ def submit_self_review(
         raise
     except Exception as e:
         db.rollback()
-        logger.exception(f"提交自评失败: {e}")
+        log_exception(logger, f"提交自评失败: {e}", exc=e)
         raise HTTPException(status_code=500, detail=f"服务器错误: {str(e)}")
 
 
@@ -676,12 +677,9 @@ def submit_manager_review(
                 "scored": True,
             }
         except Exception as exc:  # noqa: BLE001 —— 算分失败不能吃掉主管的评分
-            logger.error(
-                "主管评分已提交，但规则引擎算分失败 record=%s: %s",
+            log_exception(logger, "主管评分已提交，但规则引擎算分失败 record=%s: %s",
                 record.id,
-                exc,
-                exc_info=True,
-            )
+                exc, exc=exc)
             score_info = {
                 "scored": False,
                 "scoring_error": str(exc),
@@ -711,7 +709,7 @@ def submit_manager_review(
         raise
     except Exception as e:
         db.rollback()
-        logger.exception(f"提交评分失败: {e}")
+        log_exception(logger, f"提交评分失败: {e}", exc=e)
         raise HTTPException(status_code=500, detail=f"服务器错误: {str(e)}")
 
 
@@ -802,7 +800,7 @@ def confirm_performance_task(
         raise
     except Exception as e:
         db.rollback()
-        logger.exception(f"确认成绩失败: {e}")
+        log_exception(logger, f"确认成绩失败: {e}", exc=e)
         raise HTTPException(status_code=500, detail=f"服务器错误: {str(e)}")
 
 

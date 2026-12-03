@@ -47,6 +47,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
+from ..core.observability import log_exception
 from ..domain.feishu_scheme_models import FeishuSchemeSource, FeishuSchemeSyncBatch
 from ..domain.models import AuditLog, Department, _now
 from ..domain.scheme_models import SchemeBinding, SchemeVersion
@@ -207,7 +208,7 @@ class FeishuSchemeSyncService:
             self.db.flush()
             return batch
         except Exception as exc:
-            logger.exception("飞书方案同步轮次异常")
+            log_exception(logger, "飞书方案同步轮次异常", exc=exc)
             batch.status = STATUS_FAILED
             batch.error_message = str(exc)[:1000]
             batch.finished_at = _now()
@@ -366,7 +367,7 @@ class FeishuSchemeSyncService:
             item["category"] = "validation"
             return item
         except Exception as exc:
-            logger.exception("来源同步失败 source=%s", source.id)
+            log_exception(logger, "来源同步失败 source=%s", source.id, exc=exc)
             source.last_error = f"{type(exc).__name__}: {exc}"[:1000]
             source.last_synced_at = _now()
             self.db.flush()
@@ -561,7 +562,7 @@ class FeishuSchemeSyncService:
         except Exception as exc:
             # ⚠️ **发起考核失败不影响方案已发布的事实** ——
             # 方案已经生效了，只是本周期没自动开考核。
-            logger.exception("自动发起考核失败: source=%s", source.id)
+            log_exception(logger, "自动发起考核失败: source=%s", source.id, exc=exc)
             return {
                 "started": False,
                 "reason": f"{type(exc).__name__}: {exc}"[:200],

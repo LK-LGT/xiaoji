@@ -32,6 +32,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..core.db import get_db
+from ..core.observability import log_exception
 from ..domain.models import Department, Employee
 from ..domain.pan_workload_models import DepartmentModule
 from .access_control import build_access_context
@@ -393,8 +394,8 @@ def _managed_department_ids(db: Session, employee: Employee) -> set[str]:
     """
     try:
         context = build_access_context(db, employee)
-    except Exception:  # pragma: no cover - 兜底：解析失败不应阻断登录
-        logger.warning("解析管辖范围失败，按无管辖处理", exc_info=True)
+    except Exception as exc:  # pragma: no cover - 兜底：解析失败不应阻断登录
+        log_exception(logger, "解析管辖范围失败，按无管辖处理", exc=exc)
         return set()
 
     if "department_leader" not in context.roles:

@@ -166,7 +166,6 @@ def test_forged_tokens_rejected(client_with_data, forged: str) -> None:
         ("get", "/v1/system/employees"),
         ("get", "/v1/system/audits"),
         ("get", "/v1/system/roles"),
-        ("get", "/v1/department/dashboard"),
         ("get", "/v1/organizations/departments/tree"),
         ("get", "/v1/messages"),
         ("get", "/api/employees"),

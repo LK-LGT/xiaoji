@@ -30,7 +30,7 @@ from typing import Any
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
-from ..core.observability import observed_job
+from ..core.observability import log_exception, observed_job
 from .feishu_client import FeishuClient
 from .job_lock_service import acquire_job_lock, current_holder_id, release_job_lock
 from .org_change_consumer import OrgChangeConsumer
@@ -87,8 +87,8 @@ def get_consumer_status() -> dict[str, Any]:
             stats = queue_stats(db)
         finally:
             db.close()
-    except Exception:  # pragma: no cover - 状态查询失败不该影响主流程
-        logger.warning("读取事件队列统计失败", exc_info=True)
+    except Exception as exc:  # pragma: no cover - 状态查询失败不该影响主流程
+        log_exception(logger, "读取事件队列统计失败", exc=exc)
 
     return {
         "enabled": bool(settings.feishu_event_consume_enabled),
@@ -183,7 +183,7 @@ def _run_once(interval: int) -> None:
         if processed:
             logger.info("事件消费完成: 处理 %s 条, 失败 %s 条", processed, failed)
     except Exception as exc:
-        logger.exception("事件消费轮次失败: %s", exc)
+        log_exception(logger, "事件消费轮次失败: %s", exc, exc=exc)
         _set_state(
             last_finished_at=_now(),
             next_run_at=next_run,

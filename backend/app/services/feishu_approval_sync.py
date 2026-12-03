@@ -38,6 +38,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..core.observability import log_exception
 from ..domain.enums import PlanApprovalAction, PlanStatus
 from ..domain.models import Employee
 from ..domain.plan_models import PlanApproval
@@ -687,8 +688,8 @@ def bind_and_notify_plan_submitted_safe(
                 bind_source=feishu_binding.BIND_SOURCE_LOCAL_SUBMIT, created_by=owner_id,
             )
             correlation_key = binding.correlation_key or ""
-    except Exception:
-        logger.warning("计划绑定失败（不影响提交）", exc_info=True)
+    except Exception as exc:
+        log_exception(logger, "计划绑定失败（不影响提交）", exc=exc)
 
     owner = db.get(Employee, owner_id)
     plan = plan_approval.fetch_plan(db, plan_type.lower(), plan_id)

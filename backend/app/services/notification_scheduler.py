@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
-from ..core.observability import observed_job
+from ..core.observability import log_exception, observed_job
 from ..domain.models import AssessmentRecord, AssessmentTask
 from .notification_service import delivery_scope, dispatch_pending, now, record_event
 
@@ -37,9 +37,9 @@ def run_once() -> None:
         dispatch_review(db)
         db.commit()
         dispatch_pending(db)
-    except Exception:
+    except Exception as exc:
         db.rollback()
-        logger.exception("通知后台任务失败")
+        log_exception(logger, "通知后台任务失败", exc=exc)
     finally:
         db.close()
 

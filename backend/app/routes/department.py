@@ -859,32 +859,6 @@ async def list_project_result_packages(
         )
 
 
-@router.get("/dashboard")
-async def get_department_dashboard(
-    db: Session = Depends(get_db),
-):
-    """获取部门仪表盘概览"""
-    try:
-        # 简化实现：返回仪表盘统计数据
-        return {
-            "code": 0,
-            "data": {
-                "totalEmployees": 15,
-                "totalMonthPlans": 45,
-                "totalResults": 38,
-                "completionRate": 84,
-                "pendingReviews": 7,
-                "overdueItems": 2,
-            }
-        }
-    except Exception as e:
-        logger.error(f"获取部门仪表盘失败: {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"获取部门仪表盘失败: {str(e)}"
-        )
-
-
 @router.get("/month-plan-approvals", include_in_schema=True)
 async def list_plan_approvals(
     planYear: int | None = Query(None),
@@ -2439,8 +2413,54 @@ async def reject_day_plan_review(
 # ── 申诉 ────────────────────────────────────────────────────
 
 
+def _appeal_owner(row, db: Session) -> Employee:
+    """申诉的归属人（``appeal.record_id → assessment_record.employee_id``）。"""
+    from ..domain.models import AssessmentRecord
+
+    record = db.get(AssessmentRecord, row.record_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="申诉关联的考核记录不存在")
+    owner = db.get(Employee, record.employee_id)
+    if owner is None:
+        raise HTTPException(status_code=404, detail="申诉人不存在")
+    return owner
+
+
+def _assert_can_access_appeal(
+    current_user: Employee,
+    row,
+    db: Session,
+    *,
+    allow_self: bool,
+) -> None:
+    """申诉的读/写权限闸（2026-12-03 越权修复）。
+
+    口径与 ``_assert_can_approve_plan`` 一致：
+
+    - 读：本人 / 直属主管 / 汇报线主管 / 部门负责人（管理范围）/ HR；
+    - 写（受理、裁决）：同上，但**排除本人** —— 自己不能受理自己的申诉。
+
+    ⚠️ **为什么不能只校验「已登录」**
+    原先四个申诉端点都是裸的：任意员工可枚举 ``appeal_id``
+    读取他人申诉理由与证据包，并伪造「受理人 / 裁决人 / 结论」。
+    """
+    from ..services.access_control import can_access_employee
+
+    owner = _appeal_owner(row, db)
+    if owner.id == current_user.id and not allow_self:
+        raise HTTPException(status_code=403, detail="不能处理自己的申诉")
+
+    context = build_access_context_for_user(current_user, db)
+    if not can_access_employee(context, owner, db):
+        raise HTTPException(status_code=403, detail="无权处理该申诉")
+
+
 @router.get("/appeals/{appeal_id}")
-async def get_department_appeal(appeal_id: str, db: Session = Depends(get_db)) -> dict:
+async def get_department_appeal(
+    appeal_id: str,
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
+) -> dict:
     """部门侧申诉详情。
 
     响应结构：DepartmentAppeal
@@ -2453,6 +2473,7 @@ async def get_department_appeal(appeal_id: str, db: Session = Depends(get_db)) -
     row = db.get(Appeal, appeal_id)
     if row is None:
         raise HTTPException(status_code=404, detail="申诉不存在")
+    _assert_can_access_appeal(current_user, row, db, allow_self=True)
 
     employee = db.get(Employee, row.acceptor_id) if row.acceptor_id else None
     return {
@@ -2482,6 +2503,7 @@ async def get_department_appeal(appeal_id: str, db: Session = Depends(get_db)) -
 async def get_department_appeal_package(
     appeal_id: str,
     db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
 ) -> dict:
     """部门侧申诉证据包。
 
@@ -2496,6 +2518,7 @@ async def get_department_appeal_package(
     row = db.get(Appeal, appeal_id)
     if row is None:
         raise HTTPException(status_code=404, detail="申诉不存在")
+    _assert_can_access_appeal(current_user, row, db, allow_self=True)
 
     items: list[dict] = []
     for evidence in (
@@ -2551,6 +2574,7 @@ async def accept_department_appeal(
     row = db.get(Appeal, appeal_id)
     if row is None:
         raise HTTPException(status_code=404, detail="申诉不存在")
+    _assert_can_access_appeal(current_user, row, db, allow_self=False)
     if row.status not in {"submitted"}:
         raise HTTPException(status_code=422, detail=f"申诉当前状态不可受理：{row.status}")
     row.status = "accepted"
@@ -2577,6 +2601,7 @@ async def resolve_department_appeal(
     row = db.get(Appeal, appeal_id)
     if row is None:
         raise HTTPException(status_code=404, detail="申诉不存在")
+    _assert_can_access_appeal(current_user, row, db, allow_self=False)
     if row.status not in {"accepted", "submitted"}:
         raise HTTPException(status_code=422, detail=f"申诉当前状态不可裁决：{row.status}")
     comment = str(data.get("comment") or "").strip()

@@ -23,7 +23,13 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.app.core.db import get_db
 from backend.app.dependencies import get_current_user
-from backend.app.domain.models import Base, DayPlan, Department, Employee
+from backend.app.domain.models import (
+    Base,
+    DayPlan,
+    Department,
+    Employee,
+    HrDepartmentConfig,
+)
 from backend.app.domain.workday_models import (
     RULE_TYPE_BUSINESS_TRIP,
     RULE_TYPE_HOLIDAY,
@@ -53,9 +59,15 @@ def db():
 
 @pytest.fixture()
 def org(db):
-    """组织结构：`E_LEAD` 管理 `E_A`。"""
+    """组织结构：`E_LEAD` 管理 `E_A`，另有 HR（`E_HR`）。
+
+    ⚠️ 2026-12-03：工作日规则的**写接口**收紧为 `MANAGE_SYSTEM_CONFIG`
+    （HR / 管理员）—— 任意员工可把工作日改成节假日，等于篡改考勤与算分口径。
+    ⇒ 本文件的 `client` 身份改成 HR；`lead_client` 保留用于越权回归。
+    """
     dept = Department(id="D_ROOT", name="业务部", active=True)
-    db.add(dept)
+    hr_dept = Department(id="D_HR", name="人事行政部", active=True)
+    db.add_all([dept, hr_dept])
     db.flush()
     lead = Employee(
         id="E_LEAD",
@@ -71,9 +83,18 @@ def org(db):
         employment_status="active",
         account_status="enabled",
     )
-    db.add_all([lead, emp_a])
+    hr = Employee(
+        id="E_HR",
+        name="HR",
+        department_id="D_HR",
+        employment_status="active",
+        account_status="enabled",
+    )
+    db.add_all([lead, emp_a, hr])
     db.flush()
-    return {"lead": lead, "a": emp_a}
+    db.add(HrDepartmentConfig(department_id="D_HR", active=True))
+    db.flush()
+    return {"lead": lead, "a": emp_a, "hr": hr}
 
 
 _CURRENT_USER_ID: contextvars.ContextVar[str] = contextvars.ContextVar(
@@ -118,8 +139,8 @@ def login(db, org):
 
 @pytest.fixture()
 def client(db, org, login):
-    """以员工 E_A 身份登录。"""
-    with login(org["a"]) as c:
+    """以 **HR** 身份登录（工作日规则的写接口要求 ``MANAGE_SYSTEM_CONFIG``）。"""
+    with login(org["hr"]) as c:
         yield c
 
 
@@ -127,6 +148,13 @@ def client(db, org, login):
 def lead_client(db, org, login):
     """以主管 E_LEAD 身份登录。"""
     with login(org["lead"]) as c:
+        yield c
+
+
+@pytest.fixture()
+def employee_client(db, org, login):
+    """以员工 E_A 身份登录 —— 用于断言「**员工自己的**仪表盘/日历」。"""
+    with login(org["a"]) as c:
         yield c
 
 
@@ -553,13 +581,13 @@ def test_dashboard_workday_calendar_populated(client):
     assert data["workdayCalendar"][0]["date"] == "2026-11-01"
 
 
-def test_dashboard_missing_required_count(client, db, org):
+def test_dashboard_missing_required_count(employee_client, db, org):
     """仪表盘统计「应填未填」的缺报日。
 
     2026-11 有 21 个工作日（周一~周五），默认全部强制填报且没有日计划
     → 21 天缺报。
     """
-    resp = client.get("/v1/employee/dashboard", params={"month": "2026-11"})
+    resp = employee_client.get("/v1/employee/dashboard", params={"month": "2026-11"})
     missing = resp.json()["data"]["summary"]["missingRequiredDayPlanCount"]
     assert missing == 21
 
@@ -574,7 +602,7 @@ def test_dashboard_missing_required_count(client, db, org):
     )
     db.flush()
 
-    resp = client.get("/v1/employee/dashboard", params={"month": "2026-11"})
+    resp = employee_client.get("/v1/employee/dashboard", params={"month": "2026-11"})
     assert resp.json()["data"]["summary"]["missingRequiredDayPlanCount"] == 20
 
 
@@ -603,7 +631,7 @@ def test_dashboard_requires_auth(client):
     assert resp.status_code in (401, 200)
 
 
-def test_leave_rule_makes_day_not_required(client):
+def test_leave_rule_makes_day_not_required(client, employee_client):
     """请假当天不强制填报。"""
     client.post(
         "/v1/system/workday-rules",
@@ -614,7 +642,7 @@ def test_leave_rule_makes_day_not_required(client):
             "forceReport": False,
         },
     )
-    resp = client.get("/v1/employee/dashboard", params={"month": "2026-11"})
+    resp = employee_client.get("/v1/employee/dashboard", params={"month": "2026-11"})
     assert resp.json()["data"]["summary"]["missingRequiredDayPlanCount"] == 20
 
     calendar = resp.json()["data"]["workdayCalendar"]

@@ -18,6 +18,7 @@ from ...domain.models import Employee
 from ...services import knowledge_parser, knowledge_service, system_views, workday_rule
 from ...services.access_control import PermissionAction, build_access_context
 from ..shared import JsonBody
+from .system_users import require_employee_admin
 
 router = APIRouter(prefix="/v1/system", tags=["system"], dependencies=[Depends(get_current_user)])
 
@@ -25,6 +26,20 @@ router = APIRouter(prefix="/v1/system", tags=["system"], dependencies=[Depends(g
 def _require_audit_viewer(user, db: Session) -> None:
     if not build_access_context(db, user).has_permission(PermissionAction.VIEW_AUDIT_LOG):
         raise HTTPException(status_code=403, detail="无权查看审计日志")
+
+
+def _require_config_manager(user: Employee, db: Session) -> None:
+    """改系统级规则（工作日 / 周期口径）需要 ``MANAGE_SYSTEM_CONFIG``。
+
+    ⚠️ **为什么**（2026-12-03 越权修复）：``workday-rules`` 的写接口原先
+    只靠 router 级「已登录」，任意员工都能把某天改成 ``HOLIDAY``
+    （当天打卡不再算异常）、把周末改成 ``WORKDAY``（凭空多出应出勤），
+    或改 ``forceReport`` 把周期截断与评分口径一起改掉。
+
+    读接口**不设闸**：员工侧要看「今天算不算工作日」。
+    """
+    if not build_access_context(db, user).has_permission(PermissionAction.MANAGE_SYSTEM_CONFIG):
+        raise HTTPException(status_code=403, detail="无权修改工作日规则")
 
 
 def _require_knowledge_manager(user, db: Session) -> None:
@@ -184,11 +199,18 @@ async def get_employees(
     pageNo: int = Query(1, ge=1),
     pageSize: int = Query(20, ge=1, le=200),
     db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
 ) -> dict:
     """获取员工列表（真实数据）。
 
     数据来源：飞书同步落库的 employee 表。
+
+    ⚠️ **仅 HR / 系统管理员**（2026-11-28 越权修复）——
+    与 ``/v1/system/users`` 同口径；员工管理页面需要它，
+    但接口不能只靠前端菜单隐藏。
     """
+    # ⚠️ 必须放在 try 之前：否则 403 会被下面的 except 包装成 200 + code=500。
+    require_employee_admin(db, current_user)
     try:
         return {
             "code": 0,
@@ -899,7 +921,11 @@ async def delete_role(role_id: int, db: Session = Depends(get_db)) -> dict:
 # ─────────────────────────────────────────────────────
 
 @router.post("/workday-rules")
-async def create_workday_rule(data: JsonBody, db: Session = Depends(get_db)) -> dict:
+async def create_workday_rule(
+    data: JsonBody,
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
+) -> dict:
     """创建工作日规则。
 
     请求体：``{ruleDate, ruleType, forceReport, description, status, employeeId?}``
@@ -908,6 +934,7 @@ async def create_workday_rule(data: JsonBody, db: Session = Depends(get_db)) -> 
     - ``ruleType`` 为 ``LEAVE`` / ``BUSINESS_TRIP`` 时**必须**带 ``employeeId``。
     - 同「日期 + 类型 + 归属」已存在规则时返回 409（请走编辑生成新版本）。
     """
+    _require_config_manager(current_user, db)
     try:
         rule = workday_rule.create_rule(
             db,
@@ -932,12 +959,14 @@ async def update_workday_rule(
     rule_id: str,
     data: JsonBody,
     db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
 ) -> dict:
     """更新工作日规则 —— **生成新版本**，历史版本不会被覆盖。
 
     请求体：``{ruleDate?, ruleType?, forceReport?, description?, status?, employeeId?}``
     响应结构：``WorkdayRule``
     """
+    _require_config_manager(current_user, db)
     try:
         rule = workday_rule.update_rule(
             db,
@@ -962,8 +991,13 @@ async def update_workday_rule(
 
 
 @router.delete("/workday-rules/{rule_id}")
-async def delete_workday_rule(rule_id: str, db: Session = Depends(get_db)) -> dict:
+async def delete_workday_rule(
+    rule_id: str,
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
+) -> dict:
     """删除工作日规则（连同该「日期 + 类型 + 归属」的全部历史版本）。"""
+    _require_config_manager(current_user, db)
     try:
         workday_rule.delete_rule(db, str(rule_id))
     except workday_rule.WorkdayRuleNotFound as exc:

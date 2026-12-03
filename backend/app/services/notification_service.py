@@ -11,6 +11,7 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
+from ..core.observability import log_exception
 from ..domain.models import AssessmentRecord, AssessmentTask, Employee, Score
 from ..domain.notification_models import Notification
 from .notification_templates import SCENES, render
@@ -65,16 +66,16 @@ def enqueue(
             db.add(row)
             db.flush()
         return row
-    except Exception:
-        logger.warning("通知写入失败：scene=%s object=%s", scene, object_id, exc_info=True)
+    except Exception as exc:
+        log_exception(logger, "通知写入失败：scene=%s object=%s", scene, object_id, exc=exc)
         return None
 
 
 def enqueue_safe(db: Session, **kwargs: Any) -> Notification | None:
     try:
         return enqueue(db, **kwargs)
-    except Exception:
-        logger.warning("通知旁路失败：scene=%s", kwargs.get("scene"), exc_info=True)
+    except Exception as exc:
+        log_exception(logger, "通知旁路失败：scene=%s", kwargs.get("scene"), exc=exc)
         return None
 
 

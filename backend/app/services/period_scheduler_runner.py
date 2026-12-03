@@ -17,7 +17,7 @@ from typing import Any
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
-from ..core.observability import observed_job
+from ..core.observability import log_exception, observed_job
 from ..domain.models import _now
 
 logger = logging.getLogger(__name__)
@@ -51,9 +51,9 @@ def run_once() -> dict[str, Any]:
             reminders = period_scheduler.deliver_reminders(db)
         db.commit()
         return {**cycle, **reminders}
-    except Exception:
+    except Exception as exc:
         db.rollback()
-        logger.exception("周期调度轮次失败")
+        log_exception(logger, "周期调度轮次失败", exc=exc)
         raise
     finally:
         db.close()

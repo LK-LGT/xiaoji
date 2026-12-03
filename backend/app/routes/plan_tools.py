@@ -40,6 +40,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..core.db import get_db
+from ..core.observability import log_exception
 from ..domain.models import AiToolCall, Employee
 from ..services import plan_tool_service
 from ..services.agent_tool_token import (
@@ -128,8 +129,8 @@ def _write_audit(
                 error=error,
             ))
             db.flush()
-    except Exception:
-        logger.warning("计划工具审计写入失败", exc_info=True)
+    except Exception as exc:
+        log_exception(logger, "计划工具审计写入失败", exc=exc)
 
 
 def _run_plan_tool(
@@ -166,11 +167,11 @@ def _run_plan_tool(
         status, error = exc.status_code, "TOOL_FORBIDDEN"
     except HTTPException as exc:
         status, error = exc.status_code, str(exc.detail)
-    except Exception:
+    except Exception as exc:
         db.rollback()
         error = "TOOL_EXECUTION_FAILED"
         status = 500
-        logger.warning("计划工具执行失败: tool=%s", tool, exc_info=True)
+        log_exception(logger, "计划工具执行失败: tool=%s", tool, exc=exc)
     _write_audit(
         db, ctx=ctx, tool=tool, args=args, ok=error is None,
         latency_ms=int((time.perf_counter() - started) * 1000), error=error,

@@ -36,6 +36,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
+from ..core.observability import log_exception
 from ..domain.models import (
     Department,
     Employee,
@@ -229,8 +230,8 @@ class OrganizationSyncService:
             return
         try:
             savepoint.rollback()
-        except Exception:  # pragma: no cover - savepoint 已失效时兜底
-            logger.warning("SAVEPOINT 回滚失败，继续处理后续记录", exc_info=True)
+        except Exception as exc:  # pragma: no cover - savepoint 已失效时兜底
+            log_exception(logger, "SAVEPOINT 回滚失败，继续处理后续记录", exc=exc)
 
     def _commit_write_chunk(self, batch: OrganizationSyncBatch) -> None:
         """写入阶段**周期性提交**，缩短写锁持有时间（BUG-R6-48）。
@@ -331,8 +332,8 @@ class OrganizationSyncService:
                 fresh.commit()
             finally:
                 fresh.close()
-        except Exception:  # pragma: no cover - 兜底路径，失败只记录
-            logger.exception("兜底提交批次终态失败: batch_id=%s", batch.id)
+        except Exception as exc:  # pragma: no cover - 兜底路径，失败只记录
+            log_exception(logger, "兜底提交批次终态失败: batch_id=%s", batch.id, exc=exc)
 
     # ─────────────────────────────────────────────────────────────
     # 主流程

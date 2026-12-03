@@ -29,7 +29,7 @@ from typing import Any
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
-from ..core.observability import observed_job
+from ..core.observability import log_exception, observed_job
 from ..domain.models import _now
 from ..domain.pan_workload_models import PanFeishuMetricSource
 
@@ -143,7 +143,7 @@ def run_scheduled_sync() -> dict[str, Any] | None:
         return result
     except Exception as exc:
         db.rollback()
-        logger.exception("飞书表格同步轮次异常")
+        log_exception(logger, "飞书表格同步轮次异常", exc=exc)
         _set_state(last_result="error", last_error=str(exc)[:500])
         return None
     finally:
@@ -165,8 +165,8 @@ def _run_once(interval_seconds: int, *, initial: bool = False) -> None:
     try:
         with _lock:
             summary = run_scheduled_sync()
-    except Exception:  # pragma: no cover - 兜底，调度线程不能死
-        logger.exception("飞书表格同步轮次异常")
+    except Exception as exc:  # pragma: no cover - 兜底，调度线程不能死
+        log_exception(logger, "飞书表格同步轮次异常", exc=exc)
         summary = None
 
     finished = _now()

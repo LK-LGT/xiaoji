@@ -28,7 +28,7 @@ from typing import Any
 
 from ..core.config import settings
 from ..core.db import get_sessionmaker
-from ..core.observability import observed_job
+from ..core.observability import log_exception, observed_job
 from ..domain.models import _now
 
 logger = logging.getLogger(__name__)
@@ -134,12 +134,12 @@ def run_scheduled_sync() -> dict[str, Any] | None:
         if batch.status != STATUS_SUCCEEDED or batch.failed_count:
             try:
                 notify_sync_result(batch)
-            except Exception:  # pragma: no cover - 通知旁路
-                logger.warning("方案同步通知发送失败（不影响同步结果）", exc_info=True)
+            except Exception as exc:  # pragma: no cover - 通知旁路
+                log_exception(logger, "方案同步通知发送失败（不影响同步结果）", exc=exc)
         return summary
     except Exception as exc:
         db.rollback()
-        logger.exception("飞书方案同步轮次异常")
+        log_exception(logger, "飞书方案同步轮次异常", exc=exc)
         _set_state(last_result="error", last_error=str(exc)[:500])
         return None
     finally:
@@ -160,8 +160,8 @@ def _run_once(interval_seconds: int, *, initial: bool = False) -> None:
     try:
         with _lock:
             summary = run_scheduled_sync()
-    except Exception:  # pragma: no cover - 兜底，调度线程不能死
-        logger.exception("飞书方案同步轮次异常")
+    except Exception as exc:  # pragma: no cover - 兜底，调度线程不能死
+        log_exception(logger, "飞书方案同步轮次异常", exc=exc)
         summary = None
 
     finished = _now()

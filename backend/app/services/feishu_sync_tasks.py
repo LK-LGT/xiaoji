@@ -29,6 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
+from ..core.observability import log_exception
 from ..domain.models import OrganizationSyncBatch
 from .feishu_client import FeishuClient
 from .job_lock_service import (
@@ -258,8 +259,8 @@ def _raise_alerts_for_batch(db: Session, batch_id: str) -> None:
                 continue
             success = notify_alert(alert)
             mark_notification(db, alert, success=success)
-    except Exception:  # pragma: no cover - 告警旁路兜底
-        logger.warning("生成同步告警失败（不影响同步结果）", exc_info=True)
+    except Exception as exc:  # pragma: no cover - 告警旁路兜底
+        log_exception(logger, "生成同步告警失败（不影响同步结果）", exc=exc)
 
 
 def _mark_batch_failed(db: Session, batch_id: str, message: str) -> None:
