@@ -224,3 +224,67 @@ export async function fetchAssessmentRecord(recordId: string) {
     `/assessment/records/${recordId}`,
   )
 }
+
+// ---------------------------------------------------------------------------
+// 考勤同步（HR / 管理员）
+// ---------------------------------------------------------------------------
+
+/** 一次考勤同步的结果（后端 `AttendanceSyncReport.as_dict()`）。 */
+export interface AttendanceSyncResult {
+  start_date: string
+  end_date: string
+  employee_count: number
+  task_count: number
+  inserted: number
+  updated: number
+  anomaly_counts: Record<string, number>
+  skipped_users: string[]
+  errors: string[]
+}
+
+/** 每日考勤同步调度器运行态（`GET /attendance/scheduler`）。 */
+export interface AttendanceSchedulerStatus {
+  enabled: boolean
+  running: boolean
+  hour: number
+  minute: number
+  lookbackDays: number
+  started: boolean
+  lastRunAt: string | null
+  lastFinishedAt: string | null
+  lastResult: unknown
+  lastError: string
+  lastRunDate: string | null
+  runCount: number
+  skipCount: number
+  consecutiveFailures: number
+}
+
+/**
+ * 触发一次考勤同步。
+ *
+ * ⚠️ 同步是**同步执行**的：后端要逐个窗口调飞书，30 天 × 上百人可能超过
+ * 默认 15s 超时 ⇒ 这里单独放宽到 3 分钟，避免浏览器先断开、后端仍在写库。
+ */
+export async function triggerAttendanceSync(params: {
+  startDate: string
+  endDate: string
+}) {
+  return http.post<AttendanceSyncResult, AttendanceSyncResult>(
+    '/attendance/sync',
+    {
+      start_date: params.startDate,
+      end_date: params.endDate,
+      generate_evidence: true,
+      need_overtime_result: true,
+    },
+    { timeout: 180_000 },
+  )
+}
+
+/** 查询每日考勤同步调度器状态。 */
+export async function fetchAttendanceSchedulerStatus() {
+  return http.get<AttendanceSchedulerStatus, AttendanceSchedulerStatus>(
+    '/attendance/scheduler',
+  )
+}

@@ -59,6 +59,7 @@ REQUIRED_OFF = {
     "FEISHU_EVENT_CONSUME_ENABLED": "飞书事件消费调度器",
     "PERIOD_SCHEDULER_ENABLED": "考核周期调度",
     "NOTIFICATION_ENABLED": "IM 通知投递",
+    "FEISHU_ATTENDANCE_SYNC_ENABLED": "飞书考勤每日同步（2026-12-04，后台线程 + 首轮真实取数）",
 }
 
 

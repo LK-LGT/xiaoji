@@ -433,6 +433,21 @@ class Settings(BaseSettings):
     feishu_workday_sync_hour: int = 2
 
     # ─────────────────────────────────────────────────────────────
+    # ★ 飞书考勤打卡 → 本地考勤记录（2026-12-04）
+    #
+    # ⚠️ **默认关闭** —— 会主动调用飞书考勤接口，必须业务确认后开启。
+    #    开启后每天固定时刻拉「昨天 + 回溯 N 天」的打卡结果：
+    #    - 只拉在职员工；
+    #    - 回溯窗口用于补卡、请假审批回流、飞书数据延迟；
+    #    - 考勤异常仍只写 reference_only 证据，不进算分集。
+    feishu_attendance_sync_enabled: bool = False
+    #: 每天几点几分执行（服务器本地时间）。
+    feishu_attendance_sync_hour: int = 2
+    feishu_attendance_sync_minute: int = 30
+    #: 回溯天数（含昨天）。默认 7 天，最多 30 天（飞书单次查询上限）。
+    feishu_attendance_sync_lookback_days: int = 7
+
+    # ─────────────────────────────────────────────────────────────
     # ★ 绩效评定表附件格式（2026-11-24，FS-6）—— N8「绩效等级已发布」
     #   通知时，除了文字还发一份评定表附件。
     #

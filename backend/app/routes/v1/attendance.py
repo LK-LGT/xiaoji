@@ -294,6 +294,21 @@ def get_attendance_adjustment(
     return {"code": 0, "data": context}
 
 
+@router.get("/scheduler")
+def get_attendance_scheduler_status(
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """考勤每日同步调度器状态（HR / 管理员）。
+
+    用于确认定时任务是否启用、上次执行时间、失败原因。
+    """
+    _require_sync_permission(db, current_user)
+    from ...services.feishu_attendance_scheduler import get_scheduler_status
+
+    return {"code": 0, "data": get_scheduler_status()}
+
+
 @router.get("/anomaly-types")
 def list_anomaly_types(
     current_user: Employee = Depends(get_current_user),

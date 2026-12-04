@@ -97,6 +97,7 @@ import AiManagement from '@/views/system/AiManagement.vue'
 import PerformanceAnalytics from '@/views/system/PerformanceAnalytics.vue'
 import EnterpriseKnowledge from '@/views/system/EnterpriseKnowledge.vue'
 import FeishuSyncManagement from '@/views/system/FeishuSyncManagement.vue'
+import AttendanceSyncManagement from '@/views/system/AttendanceSyncManagement.vue'
 import PanVerificationManagement from '@/views/system/PanVerificationManagement.vue'
 
 import SchemeFilling from '@/views/performance/SchemeFilling.vue'
@@ -288,6 +289,7 @@ const router = createRouter({
     withAppShell('/system/performance-analytics', PerformanceAnalytics, { permission: 'system:dashboard:view' }),
     withAppShell('/system/knowledge', EnterpriseKnowledge, { permission: 'system:knowledge:view' }),
     withAppShell('/system/feishu-sync', FeishuSyncManagement, { permission: 'system:feishu-sync:manage' }),
+    withAppShell('/system/attendance-sync', AttendanceSyncManagement, { permission: 'system:feishu-sync:manage' }),
     withAppShell('/system/pan-verification', PanVerificationManagement, { permission: 'system:pan-verification:manage' }),
 
     // --- 争议处理 ---

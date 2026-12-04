@@ -111,6 +111,9 @@ _TEST_SCHEDULER_OFF = {
     "FEISHU_APPROVAL_COMPENSATION_ENABLED": "false",
     # ★ 飞书排班同步（2026-11-27）
     "FEISHU_WORKDAY_SYNC_ENABLED": "false",
+    # ★ 飞书考勤每日同步（2026-12-04）
+    #    ⚠️ 后台线程 + 首轮真去拉飞书考勤 ⇒ 必须关。
+    "FEISHU_ATTENDANCE_SYNC_ENABLED": "false",
 }
 for _key, _value in _TEST_SCHEDULER_OFF.items():
     # ⚠️ 用直接赋值，不用 setdefault ——

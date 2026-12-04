@@ -652,6 +652,16 @@ def _startup() -> None:
         start_feishu_workday_scheduler()
     except Exception:
         logging.getLogger(__name__).exception("启动飞书排班同步失败")
+    try:
+        # ★ 飞书考勤打卡每日同步（2026-12-04）
+        # ⚠️ **默认关闭**（``feishu_attendance_sync_enabled``）——
+        #    开启后每天拉「昨天 + 回溯 N 天」的打卡结果。
+        from .services.feishu_attendance_scheduler import (
+            start as start_feishu_attendance_scheduler,
+        )
+        start_feishu_attendance_scheduler()
+    except Exception:
+        logging.getLogger(__name__).exception("启动飞书考勤同步失败")
 
 
 @app.on_event("shutdown")
@@ -730,6 +740,14 @@ def _shutdown() -> None:
         stop_feishu_workday_scheduler()
     except Exception:
         logging.getLogger(__name__).exception("停止飞书排班同步失败")
+    try:
+        # ★ 飞书考勤每日同步（2026-12-04）
+        from .services.feishu_attendance_scheduler import (
+            stop as stop_feishu_attendance_scheduler,
+        )
+        stop_feishu_attendance_scheduler()
+    except Exception:
+        logging.getLogger(__name__).exception("停止飞书考勤同步失败")
 
 
 # ---------------------------------------------------------------------------
