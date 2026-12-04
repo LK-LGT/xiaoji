@@ -1,0 +1,130 @@
+# 生产编排：PostgreSQL + backend + agent-service + frontend + Caddy(HTTPS)
+#
+# 用法（在 deploy/ 目录）：
+#   cp .env.prod.example .env.prod
+#   # 填写域名、密码、飞书密钥
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+#
+# 只有 Caddy 暴露 80/443；backend、agent、postgres、frontend 均只在容器网络内。
+
+name: perf
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: perf
+      POSTGRES_USER: perf
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 未设置}
+      TZ: Asia/Shanghai
+      PGTZ: Asia/Shanghai
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U perf -d perf"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging: &default-logging
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  backend:
+    build:
+      context: ../backend
+    restart: unless-stopped
+    env_file:
+      - .env.prod
+    environment:
+      DATABASE_URL: postgresql+psycopg://perf:${POSTGRES_PASSWORD}@postgres:5432/perf
+      ALEMBIC_EXPECT_TARGET: postgresql:postgres:5432/perf
+      AUTO_CREATE_TABLES: "false"
+      AGENT_SERVICE_URL: http://agent:8800
+      TZ: Asia/Shanghai
+    volumes:
+      - backend_data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/ready')",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    stop_grace_period: 30s
+    logging: *default-logging
+
+  agent:
+    build:
+      context: ../agent-service
+    restart: unless-stopped
+    env_file:
+      - .env.prod
+    environment:
+      AGENT_TOOL_BASE_URL: http://backend:8000
+      TZ: Asia/Shanghai
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8800/health')",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    logging: *default-logging
+
+  frontend:
+    build:
+      context: ../frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+    logging: *default-logging
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN 未设置}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL 未设置}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      frontend:
+        condition: service_healthy
+    logging: *default-logging
+
+volumes:
+  pgdata:
+  backend_data:
+  caddy_data:
+  caddy_config:
