@@ -8,10 +8,12 @@ import 'element-plus/es/components/message-box/style/css'
 import App from './App.vue'
 import router from './router'
 import { pinia } from './stores'
+import { initPwa } from './utils/pwa'
 import './styles.css'
 import './components/results/result-ui.css'
 
 dayjs.locale('zh-cn')
+initPwa()
 
 // 全局配置 Element Plus 中文 locale。
 // 之前在 AppShell 里用 <el-config-provider> 局部配置，

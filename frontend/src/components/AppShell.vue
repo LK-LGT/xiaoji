@@ -192,6 +192,14 @@
               </div>
             </div>
             <span class="topbar-divider"></span>
+            <el-button
+              v-if="installAvailable"
+              class="install-button"
+              size="small"
+              @click="handleInstall"
+            >
+              安装到桌面
+            </el-button>
             <button class="user-chip" type="button" aria-label="进入用户中心" @click="router.push('/profile')">
               <span class="user-avatar">{{ (authStore.user?.realName || '用').slice(0, 1) }}</span>
               <span class="topbar-user">{{ authStore.user?.realName || '当前用户' }}</span>
@@ -235,6 +243,7 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import { useMessageStore } from '@/stores/messages'
 import { buildIdentitySignature, identityChanged } from '@/utils/identityRefresh'
+import { canInstall, onInstallAvailability, promptInstall } from '@/utils/pwa'
 import packageInfo from '../../package.json'
 
 const router = useRouter()
@@ -256,6 +265,8 @@ const notificationOpen = ref(false)
 const workspaceDropdownRef = ref<{ handleClose?: () => void } | null>(null)
 const notificationWrap = ref<HTMLElement>()
 const systemHealthy = ref(true)
+const installAvailable = ref(canInstall())
+let unsubscribeInstall: (() => void) | undefined
 const appVersion = packageInfo.version
 let healthTimer: number | undefined
 const MONTH_PLAN_TOPBAR_RETURN_KEY = 'month-plan-topbar-return'
@@ -414,6 +425,10 @@ onMounted(() => {
   identitySignature.value = buildIdentitySignature(authStore.user)
   window.addEventListener('focus', handleWindowFocus)
   document.addEventListener('visibilitychange', handleVisibilityChange)
+  installAvailable.value = canInstall()
+  unsubscribeInstall = onInstallAvailability((available) => {
+    installAvailable.value = available
+  })
   void refreshHealth()
   healthTimer = window.setInterval(refreshHealth, 60_000)
 })
@@ -423,6 +438,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('click', closeNotificationOnOutsideClick)
   window.removeEventListener('focus', handleWindowFocus)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+  unsubscribeInstall?.()
   if (healthTimer) window.clearInterval(healthTimer)
   // 身份更新提示是持久通知，退出登录/卸载后不应残留在登录页上。
   ElNotification.closeAll()
@@ -503,6 +519,22 @@ function notifyIdentityChanged() {
       if (homePath) void router.push(homePath)
     },
   })
+}
+
+/**
+ * 把应用安装到桌面。
+ *
+ * Chrome/Edge 支持 beforeinstallprompt，能直接弹系统安装框；
+ * 其它浏览器（尤其 iOS Safari）没有该事件，安装按钮不会出现，
+ * 需要用户用浏览器菜单「安装应用 / 添加到主屏幕」。
+ */
+async function handleInstall() {
+  const outcome = await promptInstall()
+  if (outcome === 'accepted') {
+    ElMessage.success('已开始安装，完成后可从桌面直接打开')
+  } else if (outcome === 'unavailable') {
+    ElMessage.info('当前浏览器不支持一键安装，请用浏览器菜单“安装应用/添加到主屏幕”')
+  }
 }
 
 /**

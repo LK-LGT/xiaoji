@@ -139,6 +139,8 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgb(216 137 53 / 38%)
 .user-chip:focus-visible { outline: none; border-color: var(--amber); box-shadow: 0 0 0 3px rgb(189 92 54 / 20%); }
 .user-avatar { display: grid; width: 28px; height: 28px; place-items: center; border-radius: 50%; color: #fff; background: var(--navy-800); font-size: 12px; font-weight: 700; }
 .logout-button { color: var(--muted); }
+.install-button { color: var(--blue); border-color: rgb(45 119 108 / 35%); background: transparent; }
+.install-button:hover { color: #fff; border-color: var(--blue); background: var(--blue); }
 
 .profile-page { max-width: 1100px; overflow: hidden; }
 .profile-hero { display: flex; min-height: 190px; align-items: center; gap: 22px; margin: -30px -30px 0; padding: 34px 38px; border-bottom: 1px solid #d5dfd9; background: linear-gradient(100deg, #e8f1ec 0%, #f6f7f1 64%, #fffdf8 100%); }
