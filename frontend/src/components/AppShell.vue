@@ -20,7 +20,7 @@
 
         <div class="sidebar-caption">当前工作空间</div>
         <el-dropdown
-          v-if="false && userWorkspaces.length > 1"
+          v-if="userWorkspaces.length > 1"
           ref="workspaceDropdownRef"
           class="workspace-dropdown"
           trigger="click"
@@ -218,13 +218,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowLeft, Bell, Check } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElNotification } from 'element-plus'
 import { useRouter } from 'vue-router'
 import type { UserMessage } from '@/api/messages'
 import { getHealth } from '@/api/system'
 import { resolveBreadcrumbNavigation } from '@/navigation/breadcrumbs'
 import {
   availableWorkspaces,
+  defaultWorkspacePath,
   hasPermission,
   isModuleSubmodulePath,
   resolveActiveWorkspace,
@@ -233,6 +234,7 @@ import {
 } from '@/navigation/workspaces'
 import { useAuthStore } from '@/stores/auth'
 import { useMessageStore } from '@/stores/messages'
+import { buildIdentitySignature, identityChanged } from '@/utils/identityRefresh'
 import packageInfo from '../../package.json'
 
 const router = useRouter()
@@ -257,6 +259,24 @@ const systemHealthy = ref(true)
 const appVersion = packageInfo.version
 let healthTimer: number | undefined
 const MONTH_PLAN_TOPBAR_RETURN_KEY = 'month-plan-topbar-return'
+
+/**
+ * 组织身份指纹（见 `utils/identityRefresh.ts`）。
+ *
+ * ⚠️ **为什么要在窗口聚焦时重拉 `/auth/me`**
+ * 飞书组织同步完成后，后端的角色 / 部门 / 权限已经变了，
+ * 但前端缓存的 `authStore.user` 还是登录那一刻的旧值
+ * ⇒ 用户不刷新页面就永远看不到新的工作台。
+ *
+ * 这里只在**指纹真的变化**时提示，避免每次切窗口都打扰；
+ * 同时限制为最多每分钟一次，减少无意义的 `/auth/me` 请求。
+ */
+const identitySignature = ref('')
+let identityRefreshAt = 0
+let identityRefreshInFlight = false
+/** 组件是否仍挂载：防止请求返回时用户已退出登录，提示弹到登录页上。 */
+let appShellActive = true
+const IDENTITY_REFRESH_INTERVAL_MS = 60_000
 
 const userPermissions = computed(() => authStore.user?.permissions || [])
 /**
@@ -391,13 +411,21 @@ watch(
 
 onMounted(() => {
   document.addEventListener('click', closeNotificationOnOutsideClick)
+  identitySignature.value = buildIdentitySignature(authStore.user)
+  window.addEventListener('focus', handleWindowFocus)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   void refreshHealth()
   healthTimer = window.setInterval(refreshHealth, 60_000)
 })
 
 onBeforeUnmount(() => {
+  appShellActive = false
   document.removeEventListener('click', closeNotificationOnOutsideClick)
+  window.removeEventListener('focus', handleWindowFocus)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   if (healthTimer) window.clearInterval(healthTimer)
+  // 身份更新提示是持久通知，退出登录/卸载后不应残留在登录页上。
+  ElNotification.closeAll()
   messageStore.stopPolling()
   // 关闭可能处于打开状态的下拉菜单。
   // Element Plus 的下拉浮层通过 Teleport 渲染到 body，
@@ -418,6 +446,63 @@ async function refreshHealth() {
   } catch {
     systemHealthy.value = false
   }
+}
+
+function handleWindowFocus() {
+  void refreshIdentityIfChanged()
+}
+
+function handleVisibilityChange() {
+  if (document.visibilityState === 'visible') void refreshIdentityIfChanged()
+}
+
+/**
+ * 窗口重新获得焦点时，检查组织身份是否变化。
+ *
+ * ⚠️ **只提示、不强制跳转**：用户可能正在填表，
+ * 自动切走会丢草稿 ⇒ 由用户点击提示后再切工作台。
+ */
+async function refreshIdentityIfChanged() {
+  if (!authStore.token || identityRefreshInFlight) return
+  const now = Date.now()
+  if (now - identityRefreshAt < IDENTITY_REFRESH_INTERVAL_MS) return
+  identityRefreshAt = now
+  identityRefreshInFlight = true
+
+  const previous = identitySignature.value
+  try {
+    await authStore.loadMe()
+    if (!appShellActive) return
+    const next = buildIdentitySignature(authStore.user)
+    if (identityChanged(previous, next)) {
+      identitySignature.value = next
+      notifyIdentityChanged()
+      return
+    }
+    if (next) identitySignature.value = next
+  } catch {
+    // 网络抖动、会话失效交给全局拦截器处理；这里静默，不打扰用户。
+  } finally {
+    identityRefreshInFlight = false
+  }
+}
+
+function notifyIdentityChanged() {
+  const homePath = defaultWorkspacePath(authStore.user?.permissions || [])
+  ElNotification.closeAll()
+  ElNotification({
+    title: '组织身份已更新',
+    message: homePath
+      ? '你的部门或角色已调整，点击此提示切换到新的工作台。'
+      : '你的部门或角色已调整，工作台菜单已按新身份刷新。',
+    type: 'info',
+    // 需要用户看到并决定何时切换，不自动消失。
+    duration: 0,
+    onClick: () => {
+      ElNotification.closeAll()
+      if (homePath) void router.push(homePath)
+    },
+  })
 }
 
 /**
