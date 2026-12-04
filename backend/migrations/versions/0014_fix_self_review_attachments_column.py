@@ -88,10 +88,15 @@ def upgrade() -> None:
     # 搬数据：老列非空、新列为空的行取老列的值
     # ⚠️ SQLite 的 ALTER COLUMN TYPE / SET DEFAULT 不可用，
     #    用 batch_alter_table（表重建）绕过。
+    empty_json = (
+        f"{NEW}::text = '[]'"
+        if bind.dialect.name == "postgresql"
+        else f"{NEW} = '[]'"
+    )
     bind.execute(
         sa.text(
             f"UPDATE {TABLE} SET {NEW} = {OLD} "
-            f"WHERE ({NEW} IS NULL OR {NEW} = '[]') AND {OLD} IS NOT NULL"
+            f"WHERE ({NEW} IS NULL OR {empty_json}) AND {OLD} IS NOT NULL"
         )
     )
 

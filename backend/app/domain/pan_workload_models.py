@@ -49,6 +49,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -139,7 +140,7 @@ class PanWorkloadFile(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
     #: 网盘文件 ID（**永不变化** ⇒ 幂等主键）
-    fs_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    fs_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     #: 网盘绝对路径
     pan_path: Mapped[str] = mapped_column(String(512), nullable=False)
     #: 文件名

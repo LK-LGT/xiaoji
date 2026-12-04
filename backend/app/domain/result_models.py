@@ -117,7 +117,7 @@ class Result(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False, default="")
     deliverable: Mapped[str] = mapped_column(Text, nullable=False, default="")
     remark: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    completion_status: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    completion_status: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     completion_rate: Mapped[float] = mapped_column(
         Float, default=0.0, nullable=False, server_default="0"
     )

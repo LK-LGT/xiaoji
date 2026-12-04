@@ -80,7 +80,7 @@ def upgrade() -> None:
                 created_at, updated_at
             ) VALUES (
                 :id, :code, :name, :unit, :calculation, :data_source,
-                :caliber, :owner, 0, 1,
+                :caliber, :owner, FALSE, TRUE,
                 CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
             )
             """

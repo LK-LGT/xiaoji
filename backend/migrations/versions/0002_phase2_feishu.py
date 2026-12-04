@@ -94,7 +94,7 @@ def upgrade() -> None:
             if not _column_exists("feishu_identity", col):
                 op.add_column("feishu_identity", sa.Column(col, col_type, nullable=True))
 
-        op.execute("UPDATE feishu_identity SET active = 1 WHERE active IS NULL")
+        op.execute("UPDATE feishu_identity SET active = TRUE WHERE active IS NULL")
         op.execute("UPDATE feishu_identity SET bound_at = created_at WHERE bound_at IS NULL")
 
     _create_sync_tables()
@@ -269,7 +269,7 @@ def _cleanup_duplicates() -> None:
         op.execute(
             """
             UPDATE feishu_identity
-               SET active = 0,
+               SET active = FALSE,
                    unbound_at = COALESCE(unbound_at, CURRENT_TIMESTAMP)
              WHERE id NOT IN (
                    SELECT MIN(id) FROM feishu_identity

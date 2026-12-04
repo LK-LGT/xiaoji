@@ -113,7 +113,7 @@ def upgrade() -> None:
             sa.text(
                 "update pan_account_binding "
                 "set employee_id = :e, folder_name = :n, oper_id = :o, "
-                "    active = 1, daily_subdir = 1 "
+                "    active = TRUE, daily_subdir = TRUE "
                 "where folder_path = :f"
             ),
             {

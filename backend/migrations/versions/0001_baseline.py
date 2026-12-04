@@ -32,6 +32,14 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     """Create the original schema."""
+    # Alembic 默认把 version_num 建成 VARCHAR(32)，而本项目的 revision id
+    # （如 0008_phase7_plan_execution_metric）超过 32 字符。SQLite 不校验长度，
+    # PostgreSQL 会直接报 22001，导致迁移链在 0008 断掉。
+    if op.get_bind().dialect.name == "postgresql":
+        op.execute(
+            "ALTER TABLE alembic_version "
+            "ALTER COLUMN version_num TYPE VARCHAR(128)"
+        )
     op.create_table(
         "department",
         sa.Column("id", sa.String(length=64), nullable=False),

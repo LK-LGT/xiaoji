@@ -201,4 +201,43 @@ backend 未通过 `/ready` 时不会启动 frontend；先看迁移是否报错�
 - PostgreSQL 数据在 Docker 卷 `perf_pgdata`；
 - 上传/导出/知识库文件在 `perf_backend_data`；
 - 本地 SQLite 的试点数据**不会自动导入**生产库。如需把当前 SQLite 数据带到服务器，
-  需要单独做一次导出/导入（停写 → 导出 → 映射 ID → 导入 → 核对），不要直接复制 `.db` 文件到 PostgreSQL。
+  用下面的一次性迁移脚本；不要直接复制 `.db` 文件到 PostgreSQL。
+
+## 11. 从本地 SQLite 迁移试点数据
+
+前提：生产库已经由 backend 启动时的 `alembic upgrade head` 建好（`/ready` 返回 200）。
+
+1. 在本地把当前库复制一份（不要上传正在写入的库）：
+   ```bash
+   cp backend/data/perf.db /tmp/perf-20261204.db
+   ```
+2. 上传到服务器：
+   ```bash
+   scp /tmp/perf-20261204.db root@<服务器IP>:/root/perf-20261204.db
+   ```
+3. 在服务器 `deploy/` 目录执行：
+   ```bash
+   cd /opt/perf/deploy
+   ./migrate-data.sh /root/perf-20261204.db
+   ```
+   脚本会停掉 backend/agent → 用后端容器执行
+   `scripts/migrate_sqlite_to_pg.py` → 重新拉起服务。
+   目标库已有数据、需要重置时加 `--truncate`（会清空业务表，先备份）。
+
+4. 核对：
+   ```bash
+   docker compose --env-file .env.prod -f docker-compose.prod.yml exec postgres \
+     psql -U perf -d perf -c "select count(*) from employee; select count(*) from attendance_record;"
+   curl -fsS https://$APP_DOMAIN/ready
+   ```
+
+说明：
+
+- 迁移脚本按 ORM 依赖顺序逐表复制，自动处理 `employee.manager_id` 自引用顺序；
+- 当前库有 **28 条** `review_score_version` 外键孤儿（指向已删除的评分记录），
+  `review_score_version` 带 append-only 触发器不能删，脚本用 `--skip-orphans` 跳过；
+  最终行数校验按「源行数 - 跳过行数」比对；
+- 迁移前请确认 `.env.prod` 的 `AUTO_CREATE_TABLES=false`，schema 只由 Alembic 管理；
+- 生产首次启动会跑 `0051_migration_compat_columns`，把
+  `pan_workload_file.fs_id` 扩为 BIGINT、`result.completion_status` 扩为 128 字符，
+  否则真实数据会因列宽不足导入失败。

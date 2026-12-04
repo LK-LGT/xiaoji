@@ -82,7 +82,7 @@ def upgrade() -> None:
         sa.Column("source_type", sa.String(length=16), nullable=False, server_default="UPLOAD"),
         sa.Column("original_file_name", sa.String(length=256), nullable=True),
         sa.Column("checksum", sa.String(length=64), nullable=False, server_default=""),
-        sa.Column("manually_disabled", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("manually_disabled", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("chunk_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("relation_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("index_status", sa.String(length=32), nullable=False, server_default="PENDING"),

@@ -219,11 +219,7 @@ def downgrade() -> None:
 
 def _has_rowid(bind) -> bool:
     """SQLite 有 ``rowid``；PG 没有。"""
-    try:
-        bind.execute(sa.text("SELECT rowid FROM metric_value LIMIT 1"))
-        return True
-    except Exception:
-        return False
+    return bind.dialect.name == "sqlite"
 
 
 def _primary_key(bind) -> str | None:

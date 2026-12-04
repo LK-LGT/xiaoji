@@ -31,7 +31,7 @@ def upgrade() -> None:
         sa.Column("employee_id", sa.String(length=64), nullable=False),
         sa.Column("work_date", sa.Date(), nullable=False),
         sa.Column("shift_id", sa.String(length=64), nullable=False, server_default=""),
-        sa.Column("is_workday", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("is_workday", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("group_id", sa.String(length=64), nullable=False, server_default=""),
         sa.Column("source", sa.String(length=32), nullable=False, server_default="feishu"),
         sa.Column("synced_at", sa.DateTime(), nullable=False),
