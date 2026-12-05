@@ -53,6 +53,14 @@
 - 所有新日志只记标识与数值，不记凭据、Authorization、完整手机号、open_id、正文。
 - `safe_exception_text()`：`privacy.redact_text` + 凭据正则（Bearer/token/secret/password/api_key）
   后再记录 traceback，避免异常消息成为泄露通道。
+- **第三方 HTTP 库降噪（2026-12-05 补）**：`httpx` / `httpcore` / `urllib3`
+  在 INFO 级别会原样打印请求 URL，`access_token` 这类 query 参数会绕开
+  `safe_message` 直接进日志。`configure_logging()`（backend 与 agent-service
+  各一份）统一把这三个 logger 压到 `WARNING`；出站日志只由 `log_outbound`
+  输出（path 已剥离 query）。回归测试：
+  `test_noisy_http_library_loggers_are_quieted`、
+  `test_httpx_info_request_log_with_token_is_suppressed`、
+  agent-service `test_http_library_info_logs_with_token_are_suppressed`。
 
 ### 2.5 出站调用（#2）
 
@@ -83,15 +91,15 @@ agent-service 是独立部署单元，保留一份极小实现
 ```bash
 # 可观测性专项（backend）
 python -m pytest backend/app/tests/test_observability.py -q
-# 13 passed
+# 15 passed（2026-12-05 新增 2 条 HTTP 库降噪用例）
 
 # agent-service 专项
 python -m pytest agent-service/tests/test_agent_observability.py -q
-# 2 passed
+# 3 passed（2026-12-05 新增 1 条）
 
 # 全量（后端 + agent-service）
 python -m pytest -q
-# 4555 passed, 68 skipped, 77 warnings in 372.00s
+# 4627 passed, 68 skipped, 77 warnings in 296.35s（2026-12-05）
 ```
 
 专项测试覆盖：

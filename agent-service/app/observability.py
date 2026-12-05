@@ -60,6 +60,10 @@ def configure_logging() -> None:
     )
     # 入口日志由本模块中间件统一输出（含耗时/trace_id）。
     logging.getLogger("uvicorn.access").disabled = True
+    # 第三方 HTTP 库压到 WARNING：它们会在 INFO 原样打印请求 URL/链路，
+    # 可能带出 query 里的凭据；出站日志由 log_outbound 统一负责。
+    for noisy in ("httpx", "httpcore", "urllib3"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
 def new_trace_id(incoming: str | None = None) -> str:

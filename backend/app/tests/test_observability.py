@@ -509,3 +509,39 @@ def test_unhandled_exception_logs_context_and_redacts_secrets(caplog):
         app.router.routes[:] = [
             route for route in app.router.routes if getattr(route, "path", None) != "/__obs_boom"
         ]
+
+
+# ─────────────────────────────────────────────────────────────
+# 7. 第三方 HTTP 库日志不得泄露 URL 里的凭据
+#
+# 2026-12-05 实测发现：百度网盘同步任务经 httpx 的 INFO 日志把完整
+# ``access_token=121.xxx`` 写进后台日志。httpx/httpcore 在 INFO 级别会
+# 原样打印请求 URL，覆盖并绕过了本模块的异常脱敏；本项目出站调用已有
+# ``log_outbound``（只记 target/path/status/耗时），因此直接把这些库
+# 压到 WARNING，避免凭据随 URL 进日志。
+# ─────────────────────────────────────────────────────────────
+
+
+def test_noisy_http_library_loggers_are_quieted():
+    observability.configure_logging()
+
+    for name in ("httpx", "httpcore", "urllib3"):
+        level = logging.getLogger(name).level
+        assert level >= logging.WARNING, f"{name} 级别过低（{level}），URL 里的 token 会进日志"
+        assert not logging.getLogger(name).isEnabledFor(logging.INFO)
+
+
+def test_httpx_info_request_log_with_token_is_suppressed(caplog):
+    observability.configure_logging()
+    caplog.set_level(logging.INFO)
+    secret = "121.OBS_ACCESS_TOKEN_DO_NOT_LOG"
+
+    logging.getLogger("httpx").info(
+        "HTTP Request: GET https://pan.baidu.com/rest/2.0/xpan/file?access_token=%s",
+        secret,
+    )
+    logging.getLogger("httpcore.connection").info(
+        "connect_tcp.started host='pan.baidu.com' token=%s", secret
+    )
+
+    assert secret not in caplog.text

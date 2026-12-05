@@ -70,3 +70,18 @@ def test_llm_outbound_logs_attempt_without_api_key(caplog):
     assert "attempt=0" in line
     assert "retry=0" in line
     assert "AGENT_MODEL_SECRET" not in caplog.text
+
+
+def test_http_library_info_logs_with_token_are_suppressed(caplog):
+    """httpx/httpcore 的 INFO 会原样打印 URL，query 里的凭据不能进日志。"""
+    observability.configure_logging()
+    caplog.set_level(logging.INFO)
+    secret = "AGENT_OBS_ACCESS_TOKEN_DO_NOT_LOG"
+
+    for name in ("httpx", "httpcore", "urllib3"):
+        assert logging.getLogger(name).level >= logging.WARNING
+    logging.getLogger("httpx").info(
+        "HTTP Request: POST https://api.example.com/v1?access_token=%s", secret
+    )
+
+    assert secret not in caplog.text

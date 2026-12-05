@@ -109,6 +109,13 @@ def configure_logging() -> None:
     # 关闭 uvicorn 自带 access log，避免同一请求两行、且两行口径不一致。
     logging.getLogger("uvicorn.access").disabled = True
 
+    # 第三方 HTTP 库压到 WARNING：httpx / httpcore 在 INFO 会原样打印
+    # 请求 URL，百度网盘等接口把 access_token 放在 query 里，会绕开
+    # safe_message 的脱敏直接进日志（2026-12-05 实测泄漏）。
+    # 本项目自己的出站日志走 log_outbound（已剥离 query），不依赖这些库日志。
+    for noisy in ("httpx", "httpcore", "urllib3"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
 
 def new_request_id(incoming: str | None = None) -> str:
     """客户端传入合法 ID 则复用，否则生成 12 位 hex。"""
