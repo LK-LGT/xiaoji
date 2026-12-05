@@ -75,6 +75,7 @@ STATE_COMPLETED = "completed"
 #    是**公开 API**，路由层要用。⇒ 绝不能让 ruff --fix 碰这一块。）
 from .feishu_intent import (  # noqa: E402,F401
     CANCEL_KEYWORDS,
+    INTENT_ATTENDANCE,
     INTENT_CANCEL,
     INTENT_MANUAL_METRIC,
     INTENT_MONTH_PLAN,
@@ -444,6 +445,7 @@ def build_month_plan_card_for_session(
 __all__ = [
     "CANCEL_KEYWORDS",
     "FeishuBotError",
+    "INTENT_ATTENDANCE",
     "INTENT_MANUAL_METRIC",
     "INTENT_MONTH_PLAN",
     "INTENT_NONE",

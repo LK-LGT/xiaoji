@@ -66,6 +66,12 @@ ACTION_SELECT_TASK = "qa_select_task"
 #: 绩效问答 —— 选择查询对象（P0-8：同名/多候选同事时让用户明确选）
 ACTION_SELECT_SUBJECT = "qa_select_subject"
 
+#: 考勤异议 —— 员工在对话框确认/取消（2026-12-05）
+ACTION_ATTENDANCE_DISPUTE_CONFIRM = "attendance_dispute_confirm"
+ACTION_ATTENDANCE_DISPUTE_CANCEL = "attendance_dispute_cancel"
+#: 考勤异议 —— 月度考勤卡底部表单直接提交
+ACTION_ATTENDANCE_DISPUTE_FORM = "attendance_dispute_form_submit"
+
 
 def build_qa_card(content: str) -> dict[str, Any]:
     """查询依据按纯文本展示，防止证据文本注入卡片链接或提及。"""
@@ -595,6 +601,85 @@ def build_error_card(message: str) -> dict[str, Any]:
         title="操作未完成",
         elements=[_markdown(message)],
         header_template="red",
+    )
+
+
+def build_attendance_dispute_card(
+    *,
+    session_id: str,
+    generation: str,
+    period: str,
+    day_text: str,
+    reason_label: str,
+    raw_text: str,
+) -> dict[str, Any]:
+    """月度考勤异议的确认卡。
+
+    员工在对话框里说「11 月 1 号我是休息，不是缺卡」，
+    先回显解析结果让他**确认一遍**再落库 ——
+    解析错了员工能当场改，而不是 HR 拿到一条错数据。
+    """
+    safe_raw = raw_text.replace("*", "\\*")
+    elements: list[dict[str, Any]] = [
+        _markdown(
+            f"**核对期**：{period}\n"
+            f"**日期**：{day_text}\n"
+            f"**原因**：{reason_label}\n\n"
+            f"你的原话：{safe_raw}"
+        ),
+        _button(
+            "确认提交",
+            ACTION_ATTENDANCE_DISPUTE_CONFIRM,
+            {
+                "session_id": session_id,
+                "generation": generation,
+                "period": period,
+                "day_text": day_text,
+                "reason_label": reason_label,
+            },
+            type="primary",
+        ),
+        _button(
+            "取消",
+            ACTION_ATTENDANCE_DISPUTE_CANCEL,
+            {"session_id": session_id, "generation": generation},
+        ),
+    ]
+    return build_card(title="考勤异议确认", elements=elements, header_template="orange")
+
+
+def build_attendance_dispute_saved_card(
+    *,
+    period: str,
+    day_text: str,
+    reason_label: str,
+) -> dict[str, Any]:
+    """异议已受理的回执。"""
+    return build_card(
+        title="异议已受理",
+        elements=[
+            _markdown(
+                f"**核对期**：{period}\n"
+                f"**日期**：{day_text}\n"
+                f"**原因**：{reason_label}\n\n"
+                "已转给 HR，处理结果会在这里通知你。"
+            ),
+        ],
+        header_template="green",
+    )
+
+
+def build_attendance_dispute_ask_card(*, period: str) -> dict[str, Any]:
+    """没听清是哪几天时的反问卡（**不猜**）。"""
+    return build_card(
+        title="需要你补充日期",
+        elements=[
+            _markdown(
+                f"我收到你对 **{period}** 考勤的说明，但没听清是哪几天。\n\n"
+                "直接回我就行，例如：`11月1号、7号我是休息`"
+            ),
+        ],
+        header_template="blue",
     )
 
 

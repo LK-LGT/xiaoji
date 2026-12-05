@@ -1470,3 +1470,131 @@ def test_dispatch_guard_is_not_vacuous(unified_http, client_db, org):
     unified_http.post(APPROVAL_EVENTS_URL, json=payload)
     after_retry = len(client_db.execute(select(BotSession)).scalars().all())
     assert after_retry == 1, "重复事件创建了新会话 —— 幂等被破坏"
+
+
+# ===========================================================================
+# 考勤异议（2026-12-05）
+# ===========================================================================
+
+
+def test_attendance_dispute_message_replies_with_confirm_card(db, org):
+    """员工在对话框里说「1 号和 7 号我是休息」→ 回确认卡（不直接落库）。"""
+    import asyncio
+
+    calls = []
+
+    class Client:
+        def send_card_message(self, receive_id, card, **kwargs):
+            calls.append((receive_id, card))
+
+    body = _message_event("11月1号和7号我是休息，不是缺卡")
+    result = asyncio.run(
+        feishu_bot_routes._handle_message_event(db, Client(), body)
+    )
+
+    assert result["message"] == "已发出确认卡"
+    assert calls[0][0] == "ou_emp_a"
+    dumped = json.dumps(calls[0][1], ensure_ascii=False)
+    assert "1 号、7 号" in dumped
+    assert "休息" in dumped
+    # 确认卡两个按钮都在
+    assert "attendance_dispute_confirm" in dumped
+    assert "attendance_dispute_cancel" in dumped
+
+
+def test_attendance_dispute_without_date_asks_back(db, org):
+    """解析不出日期 → 反问一句，不猜。"""
+    import asyncio
+
+    calls = []
+
+    class Client:
+        def send_card_message(self, receive_id, card, **kwargs):
+            calls.append((receive_id, card))
+
+    body = _message_event("我这个月考勤好像不对")
+    result = asyncio.run(
+        feishu_bot_routes._handle_message_event(db, Client(), body)
+    )
+
+    assert result["message"] == "已反问日期"
+    dumped = json.dumps(calls[0][1], ensure_ascii=False)
+    assert "需要你补充日期" in dumped
+
+
+def test_card_action_attendance_dispute_confirm_marks_completed(http, client_db, org):
+    """点「确认提交」→ 会话标记受理，回执说不含具体数据。"""
+    session = BotSession(
+        open_id="ou_emp_a",
+        app_id="cli_test",
+        user_id="u_emp_a",
+        employee_id="E_A",
+        state=feishu_bot.STATE_COLLECTING,
+        intent=feishu_bot.INTENT_ATTENDANCE,
+        plan_month="2026-11",
+        collected={
+            "period": "2026-11",
+            "days": [1, 7],
+            "reason": "rest",
+            "raw_text": "11月1号和7号我是休息，不是缺卡",
+        },
+    )
+    client_db.add(session)
+    client_db.commit()
+
+    resp = http.post(
+        EVENTS_URL,
+        json=_card_action_event(
+            session_id=session.id, action="attendance_dispute_confirm"
+        ),
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["code"] == 0
+    client_db.refresh(session)
+    assert session.state == feishu_bot.STATE_COMPLETED
+    assert session.collected["status"] == "accepted"
+
+
+def test_attendance_dispute_form_submit_sends_receipt(db, org):
+    """月度考勤卡底部输入框 → 解析 → 回执（不再弹确认卡）。"""
+    calls = []
+
+    class Client:
+        def send_card_message(self, receive_id, card, **kwargs):
+            calls.append((receive_id, card))
+
+    action = {
+        "open_id": "ou_emp_a",
+        "action": "attendance_dispute_form_submit",
+        "value": {"employee_id": "E_A", "period": "2026-11"},
+        "form_value": {"dispute_text": "1号、7号我是休息，不是缺卡"},
+    }
+    result = feishu_bot_routes._handle_attendance_dispute_form(db, Client(), action)
+
+    assert result["code"] == 0
+    dumped = json.dumps(calls[0][1], ensure_ascii=False)
+    assert "异议已受理" in dumped
+    assert "1 号、7 号" in dumped
+
+
+def test_attendance_dispute_form_rejects_forwarded_card(db, org):
+    """卡片被转发：B 点 A 的卡 → 拒绝。"""
+    calls = []
+
+    class Client:
+        def send_card_message(self, receive_id, card, **kwargs):
+            calls.append((receive_id, card))
+
+    action = {
+        "open_id": "ou_emp_a",
+        "action": "attendance_dispute_form_submit",
+        "value": {"employee_id": "E_OTHER", "period": "2026-11"},
+        "form_value": {"dispute_text": "1号我是休息"},
+    }
+    result = feishu_bot_routes._handle_attendance_dispute_form(db, Client(), action)
+
+    assert result["message"] == "卡片归属不匹配"
+    # 只回一张「这不是你的卡」的提示，不写任何异议
+    dumped = json.dumps(calls[0][1], ensure_ascii=False)
+    assert "这张考勤表不是你的" in dumped

@@ -63,6 +63,9 @@ INTENT_PERFORMANCE_QA = "performance_qa"
 #: 填报表数据（写操作）—— BP-2 / P3
 INTENT_MANUAL_METRIC = "manual_metric"
 
+#: 考勤异议（写操作）—— 员工在对话框里核对月度考勤（2026-12-05）
+INTENT_ATTENDANCE = "attendance_dispute"
+
 # ===========================================================================
 # ① 写操作指令 —— 表达固定，关键词可靠
 # ===========================================================================
@@ -209,6 +212,14 @@ def detect_intent(text: str) -> str:
     if any(keyword in normalized for keyword in CANCEL_KEYWORDS):
         return INTENT_CANCEL
 
+    # ── ①.5 考勤异议 ──────────────────────────────────────
+    # ⚠️ 必须出现考勤语境词（考勤/缺卡/复核…），
+    #    「我想休息」这类日常话**不能**被抢走。
+    from .feishu_attendance_intent import is_attendance_dispute
+
+    if is_attendance_dispute(normalized):
+        return INTENT_ATTENDANCE
+
     # ── ② 写操作指令 ──────────────────────────────────────
     # ⚠️ **填报必须在月计划之前** —— 「填表」是月计划词表里的词，
     #    而「填报表数据」也含「填表」；顺序反了会把填报导进月计划表单。
@@ -248,6 +259,7 @@ def is_performance_related(text: str) -> bool:
 
 __all__ = [
     "CANCEL_KEYWORDS",
+    "INTENT_ATTENDANCE",
     "INTENT_CANCEL",
     "INTENT_MANUAL_METRIC",
     "INTENT_MONTH_PLAN",

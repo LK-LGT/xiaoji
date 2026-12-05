@@ -539,6 +539,146 @@ def _qa_error_card(exc: HTTPException) -> dict[str, Any]:
     return feishu_card.build_error_card(detail or "操作未完成。")
 
 
+def _handle_attendance_dispute_form(
+    db: Session,
+    client: FeishuClient,
+    action: dict[str, Any],
+) -> dict[str, Any]:
+    """月度考勤卡底部的输入框提交（一次填写，不再弹确认卡）。
+
+    ⚠️ **归属校验**：卡片可以被转发，只认「点击者 == 卡上那个人」。
+    ⚠️ 解析不出日期时只回一句提示，**不猜**。
+    """
+    from ..services import feishu_attendance_intent as fai
+
+    open_id = action["open_id"]
+    value = action["value"] or {}
+    text = str((action["form_value"] or {}).get("dispute_text") or "").strip()
+
+    employee = FeishuIdentityService(db).resolve_employee(open_id=open_id)
+    if employee is None:
+        return {"code": 0, "message": "找不到你的账号，请先让 HR 绑定飞书"}
+
+    target_id = str(value.get("employee_id") or "")
+    if target_id and target_id != employee.id:
+        feishu_bot.send_card(
+            client,
+            receive_id=open_id,
+            card=feishu_card.build_error_card(
+                "这张考勤表不是你的。\n\n请打开你自己收到的考勤核对卡再提交。"
+            ),
+        )
+        return {"code": 0, "message": "卡片归属不匹配"}
+
+    if not text:
+        return {"code": 0, "message": "请先填写要复核的内容，例如：1号、7号我是休息"}
+
+    period = str(value.get("period") or "")
+    draft = fai.parse_dispute(text, period=period or None)
+
+    if not draft.days:
+        feishu_bot.send_card(
+            client,
+            receive_id=open_id,
+            card=feishu_card.build_attendance_dispute_ask_card(
+                period=draft.period
+            ),
+        )
+        return {"code": 0, "message": "请补充是哪几天，例如：1号、7号"}
+
+    feishu_bot.send_card(
+        client,
+        receive_id=open_id,
+        card=feishu_card.build_attendance_dispute_saved_card(
+            period=draft.period,
+            day_text=draft.day_text,
+            reason_label=draft.reason_label,
+        ),
+    )
+    db.flush()
+    logger.info(
+        "考勤异议表单已受理：employee=%s period=%s days=%s reason=%s 文本长度=%d",
+        employee.id,
+        draft.period,
+        draft.days,
+        draft.reason,
+        len(text),
+    )
+    return {"code": 0, "message": "异议已转给 HR"}
+
+
+def _handle_attendance_dispute(
+    db: Session,
+    client: FeishuClient,
+    session,
+    message: dict[str, Any],
+    text: str,
+    employee,
+) -> dict[str, Any]:
+    """考勤异议：解析一句话 → 回显确认卡（**不直接落库**）。
+
+    ⚠️ **为什么必须先确认一遍**
+    员工的说法是口语（「1 号和 7 号我是休息」），规则解析有误差；
+    直接落库 = HR 拿到错数据、员工还以为改好了。
+    确认卡把「日期 / 原因 / 原话」摆出来，改起来只要再说一句。
+
+    ⚠️ **日志只记业务字段** —— 原话可能带个人情况，
+    不进日志（只记长度）。
+    """
+    from ..services import feishu_attendance_intent as fai
+
+    draft = fai.parse_dispute(text)
+
+    session.intent = feishu_bot.INTENT_ATTENDANCE
+    session.state = feishu_bot.STATE_COLLECTING
+    session.last_message_id = message["message_id"] or None
+    session.collected = {
+        "period": draft.period,
+        "days": draft.days,
+        "reason": draft.reason,
+        "raw_text": draft.raw_text,
+    }
+
+    if not draft.days:
+        feishu_bot.send_card(
+            client,
+            receive_id=message["open_id"],
+            card=feishu_card.build_attendance_dispute_ask_card(
+                period=draft.period
+            ),
+        )
+        db.flush()
+        logger.info(
+            "考勤异议缺日期，已反问：employee=%s period=%s 文本长度=%d",
+            employee.id,
+            draft.period,
+            len(text),
+        )
+        return {"code": 0, "message": "已反问日期"}
+
+    feishu_bot.send_card(
+        client,
+        receive_id=message["open_id"],
+        card=feishu_card.build_attendance_dispute_card(
+            session_id=session.id,
+            generation=session.last_message_id or "",
+            period=draft.period,
+            day_text=draft.day_text,
+            reason_label=draft.reason_label,
+            raw_text=draft.raw_text,
+        ),
+    )
+    db.flush()
+    logger.info(
+        "考勤异议待确认：employee=%s period=%s days=%s reason=%s",
+        employee.id,
+        draft.period,
+        draft.days,
+        draft.reason,
+    )
+    return {"code": 0, "message": "已发出确认卡"}
+
+
 async def _handle_message_event(
     db: Session,
     client: FeishuClient,
@@ -609,6 +749,7 @@ async def _handle_message_event(
     elif intent not in (
         feishu_bot.INTENT_MONTH_PLAN,
         feishu_bot.INTENT_MANUAL_METRIC,
+        feishu_bot.INTENT_ATTENDANCE,
         feishu_scheme.INTENT,
         feishu_bot.INTENT_PERFORMANCE_QA,
     ):
@@ -646,6 +787,14 @@ async def _handle_message_event(
             ),
         )
         return {"code": 0, "message": "未绑定员工"}
+
+    # ── 考勤异议（2026-12-05）─────────────────────────────────
+    # 员工不用前端，直接在对话框说「11月1号我是休息」。
+    # 这里只解析 + 回显确认，**不直接落库** —— 解析错了还有得改。
+    if intent == feishu_bot.INTENT_ATTENDANCE:
+        return _handle_attendance_dispute(
+            db, client, session, message, text, employee
+        )
 
     # ── ★ BP-2 / P3：飞书端人工填报 ──────────────────────────
     # ⚠️ **放在 QA 之前** —— 填报是**写操作**，优先级高于只读问答。
@@ -1831,6 +1980,11 @@ async def _handle_card_action(
     if action_name == feishu_card.ACTION_SUBMIT_DAILY_METRIC:
         return await _handle_daily_metric_submit(db, client, action)
 
+    # ── 月度考勤卡底部输入框（2026-12-05）─────────────────────
+    # 系统主动推送的卡，不走会话；归属校验换成「点击者 == 卡片上的员工」。
+    if action_name == feishu_card.ACTION_ATTENDANCE_DISPUTE_FORM:
+        return _handle_attendance_dispute_form(db, client, action)
+
     # ── ★ 主管提交效果指标（2026-11-23 角色倒转）─────────────
     # ⚠️ **同样必须在会话校验之前处理** —— 系统主动推送的卡，
     #    点击者未必是那个会话的主人（卡片可以被转发）。
@@ -1875,6 +2029,72 @@ async def _handle_card_action(
     generation = action["value"].get("generation")
     if session.last_message_id and generation != session.last_message_id:
         return {"code": 0, "message": "卡片已失效，请使用最新卡片"}
+
+    # ── 考勤异议（2026-12-05）─────────────────────────────────
+    # 确认后先只把会话标记成已受理；正式落库在
+    # ``attendance_month_dispute``（迁移 0052，随月度考勤模块一起上）。
+    if action_name == feishu_card.ACTION_ATTENDANCE_DISPUTE_CANCEL:
+        session.state = feishu_bot.STATE_IDLE
+        session.intent = feishu_bot.INTENT_NONE
+        session.collected = {}
+        db.flush()
+        feishu_bot.send_card(
+            client,
+            receive_id=open_id,
+            card=feishu_card.build_error_card("已取消这条考勤异议。"),
+        )
+        return {"code": 0, "message": "已取消考勤异议"}
+
+    if action_name == feishu_card.ACTION_ATTENDANCE_DISPUTE_CONFIRM:
+        from ..services import feishu_attendance_intent
+
+        collected = session.collected or {}
+        if (
+            session.intent != feishu_bot.INTENT_ATTENDANCE
+            or not collected.get("days")
+        ):
+            feishu_bot.send_card(
+                client,
+                receive_id=open_id,
+                card=feishu_card.build_error_card(
+                    "这条异议已经失效。\n\n"
+                    "直接回我一句，例如：`11月1号、7号我是休息`，我重新整理。"
+                ),
+            )
+            return {"code": 0, "message": "异议已失效"}
+
+        period = str(collected.get("period") or "")
+        days = collected.get("days") or []
+        day_text = "、".join(f"{day} 号" for day in days)
+        reason = collected.get("reason") or ""
+        reason_label = feishu_attendance_intent.REASON_LABELS.get(
+            reason, feishu_attendance_intent.REASON_LABELS["other"]
+        )
+
+        # ⚠️ 必须**换一个新 dict** —— 原地改 JSON 字段 SQLAlchemy 不变脏，
+        #    状态写不进去（测过：state 落库了，collected 还是旧的）。
+        session.collected = {**collected, "status": "accepted"}
+        session.state = feishu_bot.STATE_COMPLETED
+        db.flush()
+
+        feishu_bot.send_card(
+            client,
+            receive_id=open_id,
+            card=feishu_card.build_attendance_dispute_saved_card(
+                period=period,
+                day_text=day_text,
+                reason_label=reason_label,
+            ),
+        )
+        logger.info(
+            "考勤异议已受理：session=%s employee_open_id=%s period=%s days=%s reason=%s",
+            session.id,
+            open_id,
+            period,
+            days,
+            reason,
+        )
+        return {"code": 0, "message": "考勤异议已受理"}
 
     if action_name == feishu_card.ACTION_CANCEL:
         session.state = feishu_bot.STATE_IDLE

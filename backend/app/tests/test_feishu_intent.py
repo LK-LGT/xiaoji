@@ -187,3 +187,50 @@ def test_backend_aliases_still_exported():
     assert feishu_bot.INTENT_MONTH_PLAN == feishu_intent.INTENT_MONTH_PLAN
     assert feishu_bot.INTENT_PERFORMANCE_QA == feishu_intent.INTENT_PERFORMANCE_QA
     assert feishu_bot.detect_intent is feishu_intent.detect_intent
+
+
+# ===========================================================================
+# 考勤异议（2026-12-05）
+# ===========================================================================
+
+
+@pytest.mark.parametrize(
+    "text,expected_period,expected_days,expected_reason",
+    [
+        ("11月1号和7号我是休息，不是缺卡", "2026-11", [1, 7], "rest"),
+        ("11月3号、15号我请假了", "2026-11", [3, 15], "leave"),
+        ("1号漏打卡了，帮我补一下", None, [1], "makeup"),
+        ("2026-11-05 我在家办公", "2026-11", [5], "rest"),
+    ],
+)
+def test_attendance_dispute_parsed(
+    text, expected_period, expected_days, expected_reason
+):
+    """口语里能稳定抽出「哪几天 + 什么原因」。"""
+    from backend.app.services import feishu_attendance_intent as fai
+
+    draft = fai.parse_dispute(text, today=__import__("datetime").date(2026, 12, 5))
+    assert draft.days == expected_days
+    assert draft.reason == expected_reason
+    if expected_period:
+        assert draft.period == expected_period
+
+
+def test_attendance_dispute_without_date_is_incomplete():
+    """说不出日期 → 不猜，交给调用方反问。"""
+    from backend.app.services import feishu_attendance_intent as fai
+
+    draft = fai.parse_dispute("我这个月考勤不对", today=__import__("datetime").date(2026, 12, 5))
+    assert draft.days == []
+    assert draft.is_complete() is False
+
+
+def test_attendance_intent_does_not_steal_daily_words():
+    """「我想休息」不是考勤异议 —— 不能被抢走。"""
+    assert feishu_bot.detect_intent("我想休息一下") != feishu_bot.INTENT_ATTENDANCE
+    assert feishu_bot.detect_intent("下周请假") != feishu_bot.INTENT_ATTENDANCE
+
+
+def test_attendance_intent_detected():
+    assert feishu_bot.detect_intent("11月1号缺卡了") == feishu_bot.INTENT_ATTENDANCE
+    assert feishu_bot.detect_intent("我要对考勤提异议") == feishu_bot.INTENT_ATTENDANCE
