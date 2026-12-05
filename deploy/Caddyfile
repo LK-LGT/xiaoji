@@ -15,7 +15,8 @@
 	}
 
 	reverse_proxy frontend:80 {
-		header_up X-Forwarded-Proto {scheme}
+		# X-Forwarded-Proto / X-Forwarded-For 由 Caddy 默认补全，无需手写；
+		# 只有 X-Real-IP 不在默认集合里。
 		header_up X-Real-IP {remote_host}
 	}
 

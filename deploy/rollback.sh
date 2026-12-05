@@ -20,5 +20,10 @@ if [[ "${CONFIRM}" != "yes" ]]; then
   exit 1
 fi
 
+echo "⚠️  本脚本只回滚代码，不回滚数据库："
+echo "    - 若目标版本的 alembic 版本低于当前库版本，backend 可能启动失败；"
+echo "      先 ./backup.sh，必要时再 alembic downgrade 到目标版本。"
+echo "    - 回滚后仓库处于 detached HEAD；回到开发线用：git -C .. checkout develop"
+
 git -C .. checkout --detach "${REF}"
 ./deploy.sh

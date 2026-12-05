@@ -27,6 +27,29 @@ fi
 
 COMPOSE=(docker compose --env-file .env.prod -f docker-compose.prod.yml)
 
+# 先确认域名能解析，再花时间构建 —— 否则 Caddy 申请证书会失败，
+# 而且 Let's Encrypt 对同一域名的失败次数有频率限制（5 次/小时）。
+echo "==> 检查域名解析 ${APP_DOMAIN}"
+RESOLVE_OK=0
+if command -v getent >/dev/null 2>&1 \
+  && getent hosts "${APP_DOMAIN}" >/dev/null 2>&1; then
+  RESOLVE_OK=1
+else
+  for PY in python3 python; do
+    command -v "${PY}" >/dev/null 2>&1 || continue
+    if "${PY}" -c "import socket,sys; socket.getaddrinfo(sys.argv[1], None)" "${APP_DOMAIN}" >/dev/null 2>&1; then
+      RESOLVE_OK=1
+      break
+    fi
+  done
+fi
+if [[ "${RESOLVE_OK}" != "1" ]]; then
+  echo "域名 ${APP_DOMAIN} 当前无法解析。" >&2
+  echo "请先在 DNS 服务商添加 A 记录指向本机公网 IP，解析生效后再执行。" >&2
+  echo "（大陆地域还需完成 ICP 备案，80/443 才可用。）" >&2
+  exit 1
+fi
+
 echo "==> 构建镜像"
 "${COMPOSE[@]}" build
 
@@ -56,8 +79,13 @@ for i in $(seq 1 24); do
     break
   fi
   if [[ "$i" == "24" ]]; then
-    echo "HTTPS 暂未就绪；检查 DNS、安全组 80/443、ICP 备案与 caddy 日志。" >&2
+    echo "HTTPS 暂未就绪。按顺序排查：" >&2
+    echo "  1) DNS：dig +short ${APP_DOMAIN} 是否为本机公网 IP（Cloudflare 橙云需改为 DNS only）；" >&2
+    echo "  2) 安全组/防火墙：80 与 443 是否对公网放行（ACME HTTP-01 需要 80）；" >&2
+    echo "  3) ICP 备案：大陆地域未备案时 80/443 会被拦截；" >&2
+    echo "  4) Caddy 日志见下（证书申请失败会写明具体原因）。" >&2
     "${COMPOSE[@]}" logs --tail=80 caddy >&2
+    echo "服务已拉起，修复上面问题后重跑 ./deploy.sh 即可，无需 down。" >&2
     exit 1
   fi
   sleep 5
