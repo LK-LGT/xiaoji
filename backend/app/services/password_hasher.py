@@ -123,15 +123,9 @@ def hash_password(
         iterations: PBKDF2 迭代轮数。
         enforce_strength: 是否强制长度下限。
             - ``True``（默认）：用于**用户新设**的密码，必须满足强度规则。
-            - ``False``：用于**存量弱口令迁移** —— 把历史上
-              明文 ``"123456"`` 这类 6 位口令也哈希掉。
-
-            ⚠️ BUG-R4-01 修复：原先 ``hash_password`` 无条件跑
-            ``validate_password_strength``，而 ``MIN_PASSWORD_LENGTH = 8``，
-            于是存量弱口令 ``"123456"``（6 位）**直接抛 PasswordStrengthError**。
-            ``_upgrade_legacy_password`` 把该异常吞掉并 rollback →
-            **哈希没写进去、force_change_password 也没置位**，
-            结果是弱口令永久可用、强制首次改密形同虚设。
+            - ``False``：用于**存量哈希升级 / 测试夹具** —— 给已知的
+              6 位历史口令补算哈希；2026-12-05 起登录入口已不存在
+              明文兼容路径（无哈希账号直接拒绝），此参数不再承担迁移职责。
 
     Returns:
         形如 ``pbkdf2_sha256$600000$<salt_b64>$<hash_b64>`` 的字符串。

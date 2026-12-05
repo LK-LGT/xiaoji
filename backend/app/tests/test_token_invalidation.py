@@ -28,6 +28,7 @@ from backend.app.core.db import get_db
 from backend.app.domain.models import Base, Department, Employee
 from backend.app.main import app
 from backend.app.routes.auth import _generate_token
+from backend.app.services import password_hasher
 
 
 @pytest.fixture()
@@ -51,6 +52,8 @@ def client_and_db():
                 login_account="emp001",
                 employment_status="active",
                 account_status="enabled",
+                # C 批起无哈希账号不能口令登录 → 显式给测试账号一个哈希。
+                password_hash=password_hasher.hash_password("123456", enforce_strength=False),
                 token_version=1,
             ),
             Employee(

@@ -488,7 +488,7 @@ def test_frontend_and_backend_password_length_rules_agree():
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 5. 存量弱口令迁移（BUG-R4-01 回归）
+# 5. 存量弱口令（C 批后：不存在明文兼容登录）
 # ═══════════════════════════════════════════════════════════════════════════
 
 
@@ -505,14 +505,8 @@ def test_hash_password_rejects_weak_password_by_default():
         password_hasher.hash_password("123456")
 
 
-def test_legacy_migration_actually_writes_hash(client: TestClient, db: Session):
-    """弱口令登录后哈希**真的**写进了库，且强制改密标记**真的**置位。
-
-    这是 BUG-R4-01 的回归断言：
-    旧实现里 hash_password 无条件跑长度校验 → 6 位口令抛异常 →
-    except 吞掉 → **哈希没写进去、强制改密没置位**，
-    结果弱口令永久可用，迁移形同虚设（而且看起来"成功"了）。
-    """
+def test_no_hash_account_is_rejected_and_no_side_effect(client: TestClient, db: Session):
+    """无哈希账号用历史明文口令登录 → 401，且不写任何哈希/标记。"""
     legacy = Employee(
         id="R4_WEAK_001",
         name="R4 弱口令",
@@ -528,25 +522,23 @@ def test_legacy_migration_actually_writes_hash(client: TestClient, db: Session):
     resp = client.post(
         "/v1/auth/login", json={"username": "r4_weak", "password": "123456"}
     )
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["data"]["forceChangePassword"] is True
+    assert resp.status_code == 401, resp.text
 
     db.expire_all()
     refreshed = db.get(Employee, "R4_WEAK_001")
-    assert refreshed.password_hash is not None, "弱口令哈希没写进去"
-    assert refreshed.password_hash.startswith("pbkdf2_sha256$")
-    assert refreshed.force_change_password is True, "强制改密标记没置位"
+    assert refreshed.password_hash is None
+    assert not refreshed.force_change_password
 
 
-def test_legacy_migration_allows_weak_password_to_change_it(client: TestClient, db: Session):
-    """弱口令登录后能用它改成强口令 —— 迁移路径必须走得通。"""
+def test_hashed_weak_password_can_be_changed(client: TestClient, db: Session):
+    """存量弱口令哈希账号仍可登录并改成强口令。"""
     legacy = Employee(
         id="R4_WEAK_002",
         name="R4 弱口令2",
         login_account="r4_weak2",
         employment_status="active",
         account_status="enabled",
-        password_hash=None,
+        password_hash=password_hasher.hash_password("123456", enforce_strength=False),
         token_version=1,
     )
     db.add(legacy)

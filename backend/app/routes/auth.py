@@ -415,58 +415,36 @@ def _resolve_test_user(
 
 
 # ─────────────────────────────────────────────────────
-# 密码校验（R4）
+# 密码校验（R4 / C 批）
 #
-# ⚠️ 历史包袱：系统上线以来**所有员工共用明文口令 "123456"**，
-#    等于没设密码。这里做**渐进式迁移**：
+# 历史包袱：系统上线以来**所有员工共用明文口令 "123456"**，等于没设密码。
 #
-#    1. 账号已有 `password_hash` → 走哈希校验（正常路径）；
-#    2. 账号没有 `password_hash`、但密码正好是 "123456" → 兼容登录，
-#       **登录成功后立即补写哈希**并置 `force_change_password=True`
-#       → 用户下次登录必须改密，弱口令从此失效；
-#    3. 其余情况 → 一律 401。
+# 2026-12-05（C 批）已**移除**明文兼容路径：
+#   - 账号没有 `password_hash` → 一律 401，不再允许用 "123456" 登录；
+#   - 账号有 `password_hash` → 走哈希校验（正常路径）。
 #
-#    这样不停机、不锁死任何在职用户地完成迁移。
+# 为什么移除：2026-12-04 数据清理已把全部 96 个账号的 `password_hash`
+# 清空。若应急打开口令登录，兼容路径会让**所有** NULL 哈希账号
+# （含管理员林雅静）用公开口令登入，风险高于迁移便利。
+# 应急恢复走管理员重置：生成随机初始口令并写入哈希。
 # ─────────────────────────────────────────────────────
-
-# 历史明文口令（仅用于上述兼容路径，迁移完成后应彻底移除）。
-_LEGACY_PLAINTEXT_PASSWORD = "123456"
 
 
 def _verify_employee_password(
     db: Session, employee: Employee, password: str
-) -> tuple[bool, bool]:
+) -> bool:
     """校验员工密码。
 
-    Returns:
-        ``(是否通过, 是否需要立即补写哈希)``
-
-    ⚠️ 「需要补写」意味着本次是用兼容明文登录通过的 ——
-    调用方应在登录成功后把哈希写进库并要求用户改密。
-
-    ⚠️ 关于「弱口令何时失效」（BUG-R6-18 的教训）
-    ------------------------------------------------
-    补写哈希后，弱口令**在改密完成前仍然可以登录** ——
-    这是**有意为之**，不能改：
-
-    - 渐进迁移的原意是「不停机、不锁死任何在职用户」；
-    - 如果迁移完就把弱口令从登录口堵死，用户一旦在改密前
-      离开（关浏览器、断网、换设备），下次就**再也登不进来**：
-      弱口令被拒 → 拿不到登录态 → 到不了改密页 → 永久锁死。
-
-    真正的防线是 ``force_change_password`` 标记：
-    前端路由守卫会把这类用户强制重定向到改密页，
-    后端也应据此拦截业务接口（见 ``require_password_changed``）。
-    弱口令在**改密成功后**自然失效（新哈希覆盖旧哈希）。
+    无 ``password_hash`` 的账号直接拒绝 —— 不存在任何默认口令。
     """
     stored_hash = employee.password_hash
 
     if stored_hash:
         if password_hasher.verify_password(password, stored_hash):
             # 参数过时（如将来提高迭代轮数）→ 静默重算并升级。
-            # ⚠️ 重算时**不套用强度规则** —— 存量账号此刻
-            #    持有的可能是 6 位弱口令（迁移时按 enforce_strength=False 哈希的），
-            #    若走默认校验会抛 PasswordStrengthError，把正常登录打成 500。
+            # ⚠️ 重算时**不套用强度规则** —— 存量哈希对应的口令可能
+            #    不满足当前强度下限；若走默认校验会抛
+            #    PasswordStrengthError，把正常登录打成 500。
             if password_hasher.needs_rehash(stored_hash):
                 try:
                     employee.password_hash = password_hasher.hash_password(
@@ -476,51 +454,18 @@ def _verify_employee_password(
                 except Exception:  # pragma: no cover - 升级失败不该阻断登录
                     db.rollback()
                     logger.warning("密码哈希升级失败 employee=%s", employee.id)
-            return True, False
-        return False, False
+            return True
+        return False
 
-    # 无哈希 → 兼容历史明文口令。
-    if password == _LEGACY_PLAINTEXT_PASSWORD:
-        return True, True
-    return False, False
-
-
-def _upgrade_legacy_password(db: Session, employee: Employee, password: str) -> None:
-    """把兼容登录成功的账号补写哈希，并强制其下次登录改密。
-
-    ⚠️ 补写后**弱口令立即失效** —— 下次登录必须用新密码。
-
-    BUG-R4-01 修复
-    --------------
-    存量弱口令是明文 ``"123456"``（**6 位**），而
-    ``password_hasher.validate_password_strength`` 的下限是 8 位。
-    原实现直接调 ``hash_password(password)`` → 抛
-    ``PasswordStrengthError`` → 被下面的 ``except Exception`` 吞掉 →
-    ``db.rollback()`` → **哈希没写进去、force_change_password 也没置位**。
-
-    后果：弱口令 ``"123456"`` 永久可用，每次登录都走兼容分支，
-    「强制首次改密」形同虚设。
-
-    现在：
-    1. 用 ``enforce_strength=False`` 哈希（迁移场景不套用新口令的强度规则）；
-    2. 失败时**不吞异常** —— 至少要留下 ERROR 日志，
-       避免再次出现「静默失败 = 迁移没发生」。
-    """
-    try:
-        employee.password_hash = password_hasher.hash_password(
-            password, enforce_strength=False
-        )
-        employee.password_set_at = datetime.now()
-        employee.force_change_password = True
-        db.commit()
-        logger.info(
-            "员工 %s 已从明文口令迁移到哈希，并标记强制改密", employee.id
-        )
-    except Exception as exc:  # pragma: no cover - 补写失败不该让用户登不进去
-        db.rollback()
-        log_exception(logger, "明文口令迁移为哈希失败 employee=%s —— 该账号仍可继续用弱口令登录，"
-            "需人工介入（BUG-R4-01 回归观察点）",
-            employee.id, exc=exc)
+    # 无哈希 → 一律拒绝（C 批，2026-12-05）。
+    #
+    # 过去这里允许用历史明文口令 ``123456`` 登录并补写哈希。
+    # 2026-12-04 的数据清理已把存量账号的 ``password_hash`` 全部清空，
+    # 这条兼容路径会让**所有** NULL 哈希账号（含管理员）用公开口令登入，
+    # 风险高于它带来的迁移便利。
+    #
+    # 应急恢复走管理员重置：生成随机初始口令并写入哈希。
+    return False
 
 
 def _generate_token(user_id: str, username: str, token_version: int = 1) -> tuple[str, str]:
@@ -733,15 +678,12 @@ async def login(
             detail="账号已禁用，请联系管理员",
         )
 
-    # 密码校验（R4）：优先哈希；无哈希时兼容历史明文并立即补写。
-    password_ok, need_upgrade = _verify_employee_password(db, employee, password)
-    if not password_ok:
+    # 密码校验（R4）：只认哈希；无哈希账号一律拒绝（C 批）。
+    if not _verify_employee_password(db, employee, password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="用户名或密码错误",
         )
-    if need_upgrade:
-        _upgrade_legacy_password(db, employee, password)
 
     # 角色与权限统一由 access_control 解析：
     #   - HR：成员属于 hr_department_config 中任一启用的部门
@@ -955,13 +897,9 @@ async def change_password(
     if int(token_payload.get("ver", 1)) != int(employee.token_version or 1):
         raise HTTPException(status_code=401, detail="登录状态已失效，请重新登录")
 
-    # 1) 旧密码校验
-    old_ok, need_upgrade = _verify_employee_password(db, employee, payload.oldPassword)
-    if not old_ok:
+    # 1) 旧密码校验（无哈希账号在此同样被拒绝）
+    if not _verify_employee_password(db, employee, payload.oldPassword):
         raise HTTPException(status_code=401, detail="旧密码不正确")
-    if need_upgrade:
-        # 用兼容明文改密 —— 说明这是首次从弱口令迁移，顺带补写哈希。
-        _upgrade_legacy_password(db, employee, payload.oldPassword)
 
     # 2) 新密码强度校验
     try:

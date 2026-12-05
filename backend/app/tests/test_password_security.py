@@ -9,7 +9,7 @@
 本文件覆盖：
 
 1. **哈希服务** —— 加盐、恒定时间比较、强度校验、格式兼容；
-2. **登录** —— 哈希校验、弱口令渐进迁移、错误密码拒绝；
+2. **登录** —— 哈希校验、无哈希账号拒绝（C 批移除明文兼容）、错误密码拒绝；
 3. **改密** —— 真落库、旧密码校验、强度校验、吊销旧 Token；
 4. **登出** —— 真的让 Token 失效。
 """
@@ -181,40 +181,43 @@ def test_login_never_returns_plaintext_password(client: TestClient, employee_wit
     assert "pbkdf2_sha256" not in body
 
 
-def test_legacy_plaintext_login_migrates_to_hash(
-    client: TestClient, db: Session, employee_with_password
+def test_account_without_password_hash_is_rejected_outright(
+    client: TestClient, db: Session
 ):
-    """⚠️ 渐进迁移：明文口令登录成功后**立即补写哈希**并强制改密。
+    """C 批（2026-12-05）：无哈希账号**一律拒绝**口令登录。
 
-    这是 R4 迁移的核心路径 —— 不能锁死在职用户，也不能让弱口令一直可用。
+    2026-12-04 的数据清理已把存量账号的 ``password_hash`` 全部清空，
+    口令登录默认关闭。若应急打开口令登录，绝不能让 NULL 哈希账号
+    用公开的 ``123456`` 进来（含管理员）。
+
+    应急恢复的正确路径是管理员重置密码：生成随机初始口令并写入哈希
+    （见 ``POST /v1/system/users/{id}/reset-password``）。
     """
-    legacy = Employee(
-        id="R4_EMP_LEGACY",
-        name="R4 老账号",
-        login_account="r4_legacy",
+    emp = Employee(
+        id="R4_EMP_NOHASH_LOGIN",
+        name="R4 无哈希登录",
+        login_account="r4_nohash_login",
         employment_status="active",
         account_status="enabled",
-        password_hash=None,  # 还没迁移
+        password_hash=None,
         token_version=1,
     )
-    db.add(legacy)
+    db.add(emp)
     db.commit()
 
-    resp = _login(client, "r4_legacy", "123456")
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["data"]["forceChangePassword"] is True
+    resp = _login(client, "r4_nohash_login", "123456")
+    assert resp.status_code == 401, resp.text
 
     db.expire_all()
-    refreshed = db.get(Employee, "R4_EMP_LEGACY")
-    assert refreshed.password_hash is not None
-    assert refreshed.password_hash.startswith("pbkdf2_sha256$")
-    assert refreshed.force_change_password is True
+    refreshed = db.get(Employee, "R4_EMP_NOHASH_LOGIN")
+    assert refreshed.password_hash is None
+    assert not refreshed.force_change_password
 
 
 def test_legacy_plaintext_no_longer_works_after_migration(
     client: TestClient, db: Session
 ):
-    """迁移完成后，弱口令立即失效 —— 库里已有哈希就不能再走明文路径。"""
+    """即使账号已有哈希，历史明文口令也不能再走明文路径。"""
     emp = Employee(
         id="R4_EMP_MIG",
         name="R4 已迁移账号",
@@ -232,7 +235,7 @@ def test_legacy_plaintext_no_longer_works_after_migration(
 
 
 def test_employee_without_hash_and_wrong_password_is_rejected(client: TestClient, db: Session):
-    """无哈希 + 密码不等于明文兼容值 → 401。"""
+    """无哈希 + 任意密码 → 401（不存在兼容值）。"""
     emp = Employee(
         id="R4_EMP_NOHASH",
         name="R4 无哈希",
@@ -249,26 +252,16 @@ def test_employee_without_hash_and_wrong_password_is_rejected(client: TestClient
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 2.5 BUG-R4-01 / BUG-R6-16 回归
+# 2.5 弱口令相关回归（C 批后）
 #
-# BUG-R4-01：存量弱口令明文是 ``"123456"``（**6 位**），
-#   而 ``password_hasher.MIN_PASSWORD_LENGTH = 8``。
-#   原实现 ``_upgrade_legacy_password`` 直接调 ``hash_password(password)``
-#   → 抛 PasswordStrengthError → 被 ``except Exception`` 吞掉 → rollback
-#   → **哈希没写进去、force_change_password 也没置位**。
-#   后果：弱口令永久可用，「强制首次改密」形同虚设。
-#
-# BUG-R6-16：补写哈希后，弱口令**仍能登录**（哈希能验过），
-#   只靠前端 ``forceChangePassword`` 挡在业务页外 —— 绕过前端直接打 API 就畅通无阻。
-#   现在弱口令在「强制改密」期间直接判失败。
+# 历史：BUG-R4-01 / BUG-R6-18 都出在「明文弱口令渐进迁移」路径上。
+# 2026-12-05 该路径已整体移除 —— 无哈希账号直接拒绝口令登录，
+# 只保留 ``enforce_strength=False`` 的能力给管理员重置与存量哈希升级。
 # ═══════════════════════════════════════════════════════════════════════════
 
 
 def test_hash_password_can_migrate_weak_legacy_password():
-    """BUG-R4-01：``enforce_strength=False`` 时允许哈希 6 位弱口令。
-
-    否则存量账号的渐进迁移会直接抛 PasswordStrengthError。
-    """
+    """``enforce_strength=False`` 时允许哈希 6 位弱口令（存量哈希升级用）。"""
     # 默认（用户新设密码）仍必须拒绝弱口令
     with pytest.raises(password_hasher.PasswordStrengthError):
         password_hasher.hash_password("123456")
@@ -279,91 +272,18 @@ def test_hash_password_can_migrate_weak_legacy_password():
     assert password_hasher.verify_password("123456", hashed)
 
 
-def test_legacy_migration_writes_hash_for_six_char_password(
-    client: TestClient, db: Session
-):
-    """BUG-R4-01 端到端：6 位弱口令登录后，**哈希必须真的写进库**。
-
-    这是 BUG-R4-01 的核心断言 —— 原实现这里会静默失败。
-    """
-    legacy = Employee(
-        id="R4_EMP_WEAK6",
-        name="R4 六位弱口令",
-        login_account="r4_weak6",
-        employment_status="active",
-        account_status="enabled",
-        password_hash=None,
-        token_version=1,
-    )
-    db.add(legacy)
-    db.commit()
-
-    resp = _login(client, "r4_weak6", "123456")
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["data"]["forceChangePassword"] is True
-
-    db.expire_all()
-    refreshed = db.get(Employee, "R4_EMP_WEAK6")
-    assert refreshed.password_hash is not None, "BUG-R4-01：弱口令迁移后哈希未写入"
-    assert refreshed.password_hash.startswith("pbkdf2_sha256$")
-    assert password_hasher.verify_password("123456", refreshed.password_hash)
-    assert refreshed.force_change_password is True
-    assert refreshed.password_set_at is not None
-
-
-def test_legacy_password_still_usable_until_changed(
-    client: TestClient, db: Session
-):
-    """⚠️ BUG-R6-18：迁移后、改密前，弱口令**仍可登录**（不能锁死用户）。
-
-    曾经的错误设计：迁移完就把弱口令从登录口堵死。
-    结果是 —— 用户在改密前离开（关浏览器 / 断网 / 换设备），
-    下次弱口令被拒 → 拿不到登录态 → 到不了改密页 → **永久锁死**。
-
-    正确防线是 ``force_change_password``：前端强制跳改密页，
-    业务接口也应据此拦截；弱口令在**改密成功后**自然失效。
-    """
-    legacy = Employee(
-        id="R4_EMP_WEAK6B",
-        name="R4 六位弱口令B",
-        login_account="r4_weak6b",
-        employment_status="active",
-        account_status="enabled",
-        password_hash=None,
-        token_version=1,
-    )
-    db.add(legacy)
-    db.commit()
-
-    # 首次登录 → 触发迁移
-    resp = _login(client, "r4_weak6b", "123456")
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["data"]["forceChangePassword"] is True
-
-    db.expire_all()
-    refreshed = db.get(Employee, "R4_EMP_WEAK6B")
-    assert refreshed.password_hash is not None
-    assert refreshed.force_change_password is True
-
-    # 迁移完成但**尚未改密** → 弱口令仍可登录（否则用户会被锁死）
-    resp = _login(client, "r4_weak6b", "123456")
-    assert resp.status_code == 200, (
-        "BUG-R6-18：迁移后未改密就把弱口令堵死 → 用户在改密前离开会永久锁死"
-    )
-    assert resp.json()["data"]["forceChangePassword"] is True
-
-
 def test_legacy_password_stops_working_after_change(
     client: TestClient, db: Session
 ):
-    """改密成功后，弱口令**彻底失效**。"""
+    """改密成功后，旧弱口令**彻底失效**。"""
     legacy = Employee(
         id="R4_EMP_WEAK6D",
         name="R4 六位弱口令D",
         login_account="r4_weak6d",
         employment_status="active",
         account_status="enabled",
-        password_hash=None,
+        # C 批起不存在明文兼容登录；显式写入弱口令哈希模拟存量账号。
+        password_hash=password_hasher.hash_password("123456", enforce_strength=False),
         token_version=1,
     )
     db.add(legacy)
