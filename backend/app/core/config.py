@@ -377,7 +377,7 @@ class Settings(BaseSettings):
     baidu_pan_count_extensions: str = "mp4,mov,m4v,avi,mkv,flv,wmv"
     # 计数规则：文件名包含这些关键词的文件**不计入**（逗号分隔）。
     # 用于排除「返工」「废片」等。
-    baidu_pan_exclude_keywords: str = "返工,废片,废弃,作废,rework,_v2,_v3,副本"
+    baidu_pan_exclude_keywords: str = "返工,废片,废弃,作废,rework,_v2,_v3"
     # 取数频率（秒）。百度接口有频控（未审核应用 10 次/小时）。
     baidu_pan_sync_interval_seconds: int = 21600
     # ⚠️ **是否允许自动刷新 token** —— refresh_token 只能用一次，

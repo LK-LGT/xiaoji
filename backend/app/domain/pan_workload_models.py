@@ -526,7 +526,7 @@ class PanWorkloadConfig(Base):
     #: 排除关键词（草稿/工程/返工）
     exclude_keywords: Mapped[str] = mapped_column(
         String(512),
-        default="草稿,工程,返工,废片,废弃,作废,rework,_v2,_v3,副本,prj,aep",
+        default="草稿,工程,返工,废片,废弃,作废,rework,_v2,_v3,prj,aep",
         nullable=False,
     )
     #: 排除的目录路径段

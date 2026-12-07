@@ -289,6 +289,21 @@ class TestFilters:
         assert not v.counted
         assert v.exclude_reason.startswith("keyword:")
 
+    def test_副本文件名仍计入(self):
+        """⚠️ 2026-12-07 实测：``11.27-5-副本.mp4`` 是当天第 5 条交付。
+
+        剪辑把最终版存成「-副本」，目录里没有同名原件，
+        内容指纹也唯一 ⇒ 不能按文件名误杀；真重复由 content_digest 去重。
+        """
+        f = _mk(
+            "11.27-5-副本.mp4",
+            "/成品-小雨/11月/11.27/11.27-5-副本.mp4",
+            size=239237342,
+        )
+        v = judge_file(f)
+        assert v.counted
+        assert v.count_weight == 1
+
     def test_草稿目录排除(self):
         f = _mk("成片.mp4", "/成品-小瑶/草稿/11.19/成片.mp4")
         v = judge_file(f)

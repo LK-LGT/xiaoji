@@ -34,9 +34,16 @@ from .baidu_pan_client import PanFile, parse_period_from_path
 DEFAULT_ALLOWED_EXTENSIONS: tuple[str, ...] = ("mp4", "mov", "m4v", "avi", "mkv", "flv", "wmv")
 
 #: 排除关键词（草稿/工程/返工）
+#:
+#: ⚠️ **``副本`` 已移除（2026-12-07 实测）**
+#: 剪辑交付时会把最终版存成 ``11.27-5-副本.mp4``（Windows 另存习惯），
+#: 但目录里**没有**同名原件 —— 全库 5 个「副本」文件逐一核对，
+#: 全部无同名原件且内容指纹唯一。真正的重复上传由
+#: ``(employee_id, business_date, content_digest)`` 去重兜底，
+#: 不需要靠文件名关键词误杀。
 DEFAULT_EXCLUDE_KEYWORDS: tuple[str, ...] = (
     "草稿", "工程", "返工", "废片", "废弃", "作废",
-    "rework", "_v2", "_v3", "副本", "prj", "aep",
+    "rework", "_v2", "_v3", "prj", "aep",
 )
 
 #: 排除的目录路径段
