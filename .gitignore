@@ -17,6 +17,8 @@ data/
 # Node
 node_modules/
 frontend/dist/
+frontend/dist-perf/
+frontend/dist-perf.tar.gz
 dist/
 *.tsbuildinfo
 # Vite 依赖预构建缓存（本地生成，不进版本库）
