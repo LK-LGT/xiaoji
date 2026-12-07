@@ -269,3 +269,93 @@ class TestClientFileApi:
         # ⚠️ httpx 序列化 JSON **不带空格** —— 断言别写 `"msg_type": "file"`。
         assert b'"msg_type":"file"' in captured["content"]
         assert b"fk-1" in captured["content"]
+
+
+class TestUploadFileMultipart:
+    """⚠️ 飞书 ``/im/v1/files`` 的 ``file_type``/``file_name`` 是 **multipart 表单字段**。
+
+    2026-12-07 修复前有两个根因（都会让飞书返回 234001 Invalid request param）：
+    1. 两个字段被放进 URL query，multipart body 里只有 ``file``；
+    2. ``file_type="xlsx"`` 不在飞书枚举内 —— 飞书只认
+       ``opus/mp4/pdf/doc/xls/ppt/stream``，``xlsx`` 必须归一为 ``xls``。
+    """
+
+    @staticmethod
+    def _client(captured: dict):
+        import httpx
+
+        from backend.app.services.feishu_client import FeishuClient
+
+        class _Transport:
+            def handle_request(self, request):
+                if "tenant_access_token" in request.url.path:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "code": 0,
+                            "tenant_access_token": "tok-1",
+                            "expire": 7200,
+                        },
+                    )
+                captured["url"] = request.url
+                captured["headers"] = request.headers
+                # ⚠️ multipart 请求体是流式发送的：先 read() 才能断言内容。
+                captured["body"] = request.read()
+                return httpx.Response(
+                    200, json={"code": 0, "data": {"file_key": "fk-1"}}
+                )
+
+        return FeishuClient(
+            app_id="a", app_secret="s", transport=_Transport(), sleep=lambda _: None
+        )
+
+    def test_fields_are_in_multipart_body_not_query(self):
+        captured: dict = {}
+        client = self._client(captured)
+
+        assert client.upload_file("rating.xlsx", b"xlsx-bytes") == "fk-1"
+
+        assert "file_type" not in captured["url"].params
+        assert "file_name" not in captured["url"].params
+        assert captured["headers"]["content-type"].startswith(
+            "multipart/form-data; boundary="
+        )
+
+        body = captured["body"]
+        assert b'name="file_type"' in body
+        assert b"\r\nxls\r\n" in body  # xlsx → 飞书枚举 xls
+        assert b'name="file_name"' in body
+        assert b"\r\nrating.xlsx\r\n" in body
+        assert b'name="file"' in body
+        assert b"xlsx-bytes" in body
+
+    @pytest.mark.parametrize(
+        ("requested", "expected"),
+        [
+            ("xlsx", "xls"),
+            ("xlsm", "xls"),
+            ("xls", "xls"),
+            ("docx", "doc"),
+            ("doc", "doc"),
+            ("pptx", "ppt"),
+            ("ppt", "ppt"),
+            ("pdf", "pdf"),
+            ("mp4", "mp4"),
+            ("unknown-ext", "stream"),
+        ],
+    )
+    def test_file_type_is_normalized_to_feishu_enum(self, requested, expected):
+        captured: dict = {}
+
+        assert self._client(captured).upload_file("f.bin", b"x", file_type=requested) == "fk-1"
+
+        body = captured["body"]
+        assert f"\r\n{expected}\r\n".encode() in body
+        assert f"\r\n{requested}\r\n".encode() not in body or requested == expected
+
+    def test_file_type_falls_back_to_extension(self):
+        captured: dict = {}
+
+        assert self._client(captured).upload_file("rating.xlsx", b"x", file_type="") == "fk-1"
+
+        assert b"\r\nxls\r\n" in captured["body"]

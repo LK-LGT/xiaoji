@@ -81,6 +81,32 @@ def _guess_content_type(filename: str) -> str:
     return _CONTENT_TYPES.get(ext.lower(), "application/octet-stream")
 
 
+#: 业务里的扩展名 → 飞书 ``im/v1/files`` 的 ``file_type`` 枚举。
+#:
+#: ⚠️ 飞书只认 ``opus`` / ``mp4`` / ``pdf`` / ``doc`` / ``xls`` / ``ppt`` / ``stream``；
+#:    ``xlsx``/``docx``/``pptx`` **不是合法枚举**，直接传会返回 234001。
+#:    未知类型统一 ``stream``（飞书会按 MIME + 文件名识别）。
+_FEISHU_FILE_TYPES: dict[str, str] = {
+    "opus": "opus",
+    "mp4": "mp4",
+    "pdf": "pdf",
+    "doc": "doc",
+    "docx": "doc",
+    "xls": "xls",
+    "xlsx": "xls",
+    "xlsm": "xls",
+    "ppt": "ppt",
+    "pptx": "ppt",
+    "stream": "stream",
+}
+
+
+def _normalize_file_type(file_type: str) -> str:
+    """把扩展名/业务名归一为飞书认识的文件类型。"""
+    key = (file_type or "").strip().lower().lstrip(".")
+    return _FEISHU_FILE_TYPES.get(key, "stream")
+
+
 class FeishuError(Exception):
     """飞书接口业务错误。"""
 
@@ -601,6 +627,7 @@ class FeishuClient:
         *,
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
+        data: dict[str, Any] | None = None,
         files: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """发送认证请求；网络错误、429、5xx 自动退避重试。
@@ -608,14 +635,16 @@ class FeishuClient:
         使用**租户态** token（应用身份）。用户态请求请用
         ``_request_with_token`` —— 两者绝不能混用（RK3）。
 
-        ⚠️ ``files`` 与 ``json`` **互斥** ——
-        httpx 要求 multipart 与 json body 不能同时给。
+        ``data`` 用于 multipart 表单字段（与 ``files`` 搭配）；
+        ⚠️ ``data``/``files`` 与 ``json`` **互斥** ——
+        httpx 要求表单/multipart 与 json body 不能同时给。
         """
         return self._request_with_token(
             method,
             endpoint,
             params=params,
             json=json,
+            data=data,
             files=files,
             token=None,
         )
@@ -627,6 +656,7 @@ class FeishuClient:
         *,
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
+        data: dict[str, Any] | None = None,
         files: dict[str, Any] | None = None,
         token: str | None = None,
     ) -> dict[str, Any]:
@@ -639,8 +669,9 @@ class FeishuClient:
         方式（refresh_token）与租户态完全不同，盲目重放只会把同一个失败
         放大成重试风暴。调用方应自行决定如何重新换取 token。
 
-        ⚠️ ``files`` 用于 multipart 上传（如 ``/im/v1/files``）。
-        ⚠️ **files 与 json 互斥** —— 同时给会让 httpx 抛异常。
+        ⚠️ ``data`` + ``files`` 用于 multipart 上传（如 ``/im/v1/files``）；
+        ``data`` 是**表单字段**，不是 query —— 放 query 会被飞书拒为 234001。
+        ⚠️ **data/files 与 json 互斥** —— 同时给会让 httpx 抛异常。
         """
         token_refreshed = False
         for attempt in range(self.max_retries + 1):
@@ -668,6 +699,7 @@ class FeishuClient:
                         endpoint,
                         params=params,
                         json=json,
+                        data=data,
                         files=files,
                         headers={"Authorization": f"Bearer {auth_token}"},
                     )
@@ -1081,35 +1113,48 @@ class FeishuClient:
 
         ⚠️ **file_type 必须是飞书认识的类型**
         ------------------------------
-        飞书按类型决定能否在客户端预览。常用取值：
+        飞书按类型决定能否在客户端预览。调用方可以按**扩展名**传
+        （``xlsx``/``docx``/``pptx``），这里会归一为飞书枚举：
 
         ==============  ==========================
-        扩展名           file_type
+        扩展名          飞书 file_type
         ==============  ==========================
-        ``.xlsx``       ``xlsx``
+        ``.xlsx``       ``xls``
         ``.pdf``        ``pdf``
         ``.docx``       ``doc``
-        ``.txt``        ``txt``
+        ``.pptx``       ``ppt``
+        其他            ``stream``
         ==============  ==========================
 
-        传错的话文件能上传成功，但客户端**打不开**。
+        ⚠️ ``xlsx``/``docx``/``pptx`` **不是**飞书合法枚举，直接传会返回
+        234001；且 ``file_type``/``file_name`` 必须放在 **multipart 表单**，
+        放 query 同样返回 234001（2026-12-07 修复）。
 
         需要的权限：`im:resource`（或对应的新版权限点）。
         """
         if not filename or not content:
             raise FeishuError("上传飞书附件失败：文件名或内容为空")
 
+        feishu_file_type = _normalize_file_type(
+            file_type or os.path.splitext(filename)[1]
+        )
         files = {"file": (filename, content, _guess_content_type(filename))}
-        data = self._request(
+        payload = self._request(
             "POST",
             "/im/v1/files",
-            params={"file_type": file_type, "file_name": filename},
+            # ⚠️ 飞书要求这两个字段在 **multipart body** 里，不能放 query。
+            data={"file_type": feishu_file_type, "file_name": filename},
             files=files,
         )
-        file_key = data.get("file_key")
+        file_key = payload.get("file_key")
         if not file_key:
             raise FeishuError("上传飞书附件失败：未返回 file_key")
-        logger.info("飞书附件上传成功：file=%s type=%s", filename, file_type)
+        logger.info(
+            "飞书附件上传成功：file=%s request_type=%s feishu_type=%s",
+            filename,
+            file_type,
+            feishu_file_type,
+        )
         return str(file_key)
 
     def send_file_message(
