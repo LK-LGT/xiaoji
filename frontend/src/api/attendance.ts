@@ -288,3 +288,80 @@ export async function fetchAttendanceSchedulerStatus() {
     '/attendance/scheduler',
   )
 }
+
+// ---------------------------------------------------------------------------
+// 工作台「考勤记录」板块（需求 2026-12-07）
+// ---------------------------------------------------------------------------
+
+/** 当前用户能看到的数据范围。 */
+export type AttendanceScope = 'self' | 'team' | 'all'
+
+/** 可见范围内的员工（用于筛选下拉）。 */
+export interface VisibleAttendanceEmployee {
+  id: string
+  name: string
+  position: string | null
+  department_name: string | null
+  is_self: boolean
+}
+
+/** 一条考勤明细。 */
+export interface VisibleAttendanceRecord {
+  id: string
+  employee_id: string
+  employee_name: string
+  department_name: string
+  work_date: string
+  shift_seq: number
+  task_shift_type: number
+  check_in_result: string | null
+  check_out_result: string | null
+  check_in_time: number | null
+  check_out_time: number | null
+  check_in_location: string | null
+  check_out_location: string | null
+  is_field: boolean
+  anomaly_types: string[]
+  as_of: string | null
+}
+
+/** `GET /attendance/visible-records` 的返回体。 */
+export interface VisibleAttendancePage {
+  scope: AttendanceScope
+  scope_label: string
+  can_view_all: boolean
+  employees: VisibleAttendanceEmployee[]
+  records: VisibleAttendanceRecord[]
+  total: number
+  page: number
+  page_size: number
+  date_range: { start: string; end: string }
+  disclaimer: string
+}
+
+/**
+ * 工作台考勤明细（按角色限定可见范围）。
+ *
+ * 权限由后端判定：员工本人 / 汇报线下属 / HR 与管理员全部。
+ * 前端**不**自行拼 employee_id 越权查询，只展示后端返回的范围。
+ */
+export async function fetchVisibleAttendanceRecords(params: {
+  startDate: string
+  endDate: string
+  employeeId?: string
+  page?: number
+  pageSize?: number
+}) {
+  return http.get<VisibleAttendancePage, VisibleAttendancePage>(
+    '/attendance/visible-records',
+    {
+      params: {
+        start_date: params.startDate,
+        end_date: params.endDate,
+        employee_id: params.employeeId || undefined,
+        page: params.page ?? 1,
+        page_size: params.pageSize ?? 50,
+      },
+    },
+  )
+}

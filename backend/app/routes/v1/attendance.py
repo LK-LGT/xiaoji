@@ -6,6 +6,7 @@
 - GET  /v1/attendance/records         原始打卡记录明细
 - GET  /v1/attendance/anomalies       六类异常证据（主管评分页视图）
 - GET  /v1/attendance/adjustment      考勤调整分建议（仅供参考，需人工确认）
+- GET  /v1/attendance/visible-records 工作台考勤明细（按角色限定可见范围）
 
 红线：考勤相关接口只产出 reference_only 证据与**建议**，
 任何接口都不会把考勤数据写进 MetricValue 算分集。
@@ -18,17 +19,23 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ...core.config import settings
 from ...core.db import get_db
 from ...dependencies import get_current_user
 from ...domain.enums import AttendanceAnomalyType, EvidenceUsage
-from ...domain.models import AttendanceRecord, Employee
+from ...domain.models import (
+    AttendanceRecord,
+    Department,
+    Employee,
+    EmployeeDepartment,
+)
 from ...exceptions import PermissionDenied, RecordNotFound
 from ...services import attendance_stats, evidence_service
 from ...services.access_control import (
+    AccessContext,
     PermissionAction,
     build_access_context,
     can_access_employee,
@@ -111,6 +118,72 @@ def _require_employee_access(
             action="view_attendance",
             resource=f"employee:{target_employee_id}",
         )
+
+
+def _visible_employee_ids(
+    db: Session,
+    current_user: Employee,
+    context: AccessContext,
+    *,
+    can_view_all: bool,
+) -> set[str]:
+    """计算当前用户在考勤明细里**可见的员工范围**。
+
+    与 ``can_access_employee`` 保持同一套业务口径，但一次性算成 id 集合，
+    避免「按人逐个校验」带来的 N+1 查询：
+
+    - 本人：恒可见；
+    - HR / 管理员 / ``VIEW_ALL_SCORES``：全部在职员工（管理员看全员是
+      本需求显式要求；``VIEW_ALL_SCORES`` 本身只授予 HR，不授予管理员）；
+    - 主管：汇报线**全链**下属（含间接下属）+ 代理授权范围；
+    - 部门负责人：所管理部门（含下级部门）成员，含兼岗员工。
+    """
+    if can_view_all:
+        ids = set(
+            db.execute(
+                select(Employee.id).where(Employee.employment_status == "active")
+            ).scalars()
+        )
+        ids.add(current_user.id)
+        return ids
+
+    ids: set[str] = {current_user.id}
+    ids |= set(context.reporting_line_ids)
+    ids |= set(context.delegated_employee_ids)
+
+    if "department_leader" in context.roles and context.managed_department_ids:
+        managed = set(context.managed_department_ids)
+        ids |= set(
+            db.execute(
+                select(Employee.id).where(Employee.department_id.in_(managed))
+            ).scalars()
+        )
+        ids |= set(
+            db.execute(
+                select(EmployeeDepartment.employee_id).where(
+                    EmployeeDepartment.department_id.in_(managed)
+                )
+            ).scalars()
+        )
+
+    # 已离职的人不出现在日常考勤里；本人除外（自己仍可查历史）。
+    active = set(
+        db.execute(
+            select(Employee.id).where(
+                Employee.id.in_(ids),
+                Employee.employment_status == "active",
+            )
+        ).scalars()
+    )
+    active.add(current_user.id)
+    return active
+
+
+_SCOPE_LABELS = {
+    "self": "仅本人",
+    "team": "我的下属",
+    "all": "全部员工",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -223,6 +296,165 @@ def list_attendance_records(
             }
             for row in rows
         ],
+    }
+
+
+@router.get("/visible-records")
+def list_visible_attendance_records(
+    start_date: str = Query(..., description="起始日期 YYYY-MM-DD"),
+    end_date: str = Query(..., description="结束日期 YYYY-MM-DD"),
+    employee_id: str | None = Query(
+        default=None, description="按员工筛选；不传则返回全部可见员工"
+    ),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """工作台「考勤记录」板块的数据源。
+
+    可见范围严格按角色隔离（需求 2026-12-07）：
+
+    - 普通员工：仅本人；
+    - 主管：汇报线全链下属（＋代理授权范围）；
+    - 部门负责人：所管理部门成员；
+    - HR / 管理员：全部在职员工。
+
+    返回体同时带 ``employees``（供前端筛选下拉）与分页后的 ``records``，
+    以及 ``scope`` / ``scope_label`` 供前端展示当前数据范围。
+
+    考勤数据只作绩效参考，不参与算分（``disclaimer`` 原样透出）。
+    """
+    start = _parse_date(start_date, "start_date")
+    end = _parse_date(end_date, "end_date")
+    if end < start:
+        raise HTTPException(status_code=400, detail="end_date 不能早于 start_date")
+    if (end - start).days > 366:
+        raise HTTPException(status_code=400, detail="查询区间不能超过 366 天")
+
+    context = build_access_context(db, current_user)
+    can_view_all = (
+        context.has_permission(PermissionAction.VIEW_ALL_SCORES)
+        or "hr" in context.roles
+        or "admin" in context.roles
+    )
+    allowed_ids = _visible_employee_ids(
+        db, current_user, context, can_view_all=can_view_all
+    )
+
+    if can_view_all:
+        scope = "all"
+    elif len(allowed_ids) > 1:
+        scope = "team"
+    else:
+        scope = "self"
+
+    employees = list(
+        db.execute(select(Employee).where(Employee.id.in_(allowed_ids))).scalars()
+    )
+    employee_map = {row.id: row for row in employees}
+
+    if employee_id is not None:
+        if employee_id not in employee_map:
+            raise PermissionDenied(
+                user_id=current_user.id,
+                action="view_attendance",
+                resource=f"employee:{employee_id}",
+            )
+        target_ids = [employee_id]
+    else:
+        target_ids = list(allowed_ids)
+
+    dept_ids = {row.department_id for row in employees if row.department_id}
+    dept_names: dict[str, str] = {}
+    if dept_ids:
+        dept_names = {
+            dept_id: name
+            for dept_id, name in db.execute(
+                select(Department.id, Department.name).where(
+                    Department.id.in_(dept_ids)
+                )
+            ).all()
+        }
+
+    filters = [
+        AttendanceRecord.employee_id.in_(target_ids),
+        AttendanceRecord.work_date >= start,
+        AttendanceRecord.work_date <= end,
+    ]
+    total = (
+        db.scalar(
+            select(func.count()).select_from(AttendanceRecord).where(*filters)
+        )
+        or 0
+    )
+
+    rows = list(
+        db.execute(
+            select(AttendanceRecord)
+            .where(*filters)
+            .order_by(
+                AttendanceRecord.work_date.desc(),
+                AttendanceRecord.shift_seq.desc(),
+                AttendanceRecord.employee_id,
+            )
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).scalars().all()
+    )
+
+    return {
+        "code": 0,
+        "data": {
+            "scope": scope,
+            "scope_label": _SCOPE_LABELS[scope],
+            "can_view_all": can_view_all,
+            "employees": [
+                {
+                    "id": row.id,
+                    "name": row.name,
+                    "position": row.position,
+                    "department_name": dept_names.get(row.department_id or ""),
+                    "is_self": row.id == current_user.id,
+                }
+                for row in sorted(
+                    employees,
+                    key=lambda item: (item.id != current_user.id, item.name),
+                )
+            ],
+            "records": [
+                {
+                    "id": row.id,
+                    "employee_id": row.employee_id,
+                    "employee_name": employee_map[row.employee_id].name
+                    if row.employee_id in employee_map
+                    else row.employee_id,
+                    "department_name": dept_names.get(
+                        employee_map[row.employee_id].department_id or "", ""
+                    )
+                    if row.employee_id in employee_map
+                    else "",
+                    "work_date": row.work_date.isoformat(),
+                    "shift_seq": row.shift_seq,
+                    "task_shift_type": row.task_shift_type,
+                    "check_in_result": row.check_in_result,
+                    "check_out_result": row.check_out_result,
+                    "check_in_time": row.check_in_time,
+                    "check_out_time": row.check_out_time,
+                    "check_in_location": row.check_in_location,
+                    "check_out_location": row.check_out_location,
+                    "is_field": row.is_field,
+                    "anomaly_types": list(row.anomaly_types or []),
+                    "as_of": row.as_of.isoformat() if row.as_of else None,
+                }
+                for row in rows
+            ],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "date_range": {"start": start.isoformat(), "end": end.isoformat()},
+            "disclaimer": evidence_service.ATTENDANCE_DISCLAIMER,
+        },
     }
 
 

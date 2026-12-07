@@ -208,6 +208,8 @@
       </div>
     </section>
 
+    <AttendanceRecordsPanel />
+
     <el-dialog
       v-model="dayPlanDialogVisible"
       :title="`${dayPlanDialogDate} 日计划`"
@@ -248,6 +250,7 @@ import {
   Warning,
 } from '@element-plus/icons-vue'
 import EmployeeDayPlanEditor from './components/EmployeeDayPlanEditor.vue'
+import AttendanceRecordsPanel from './components/AttendanceRecordsPanel.vue'
 import {
   getEmployeeDashboardApi,
   type EmployeeDashboardResp,
