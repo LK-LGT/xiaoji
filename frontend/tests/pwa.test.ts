@@ -35,7 +35,7 @@ test('manifest 提供 192/512 与 maskable 图标', () => {
 })
 
 test('index.html 挂载 manifest、主题色与 iOS 桌面图标', () => {
-  assert.match(indexHtml, /rel="manifest" href="\/manifest\.webmanifest"/)
+  assert.match(indexHtml, /rel="manifest" href="%BASE_URL%manifest\.webmanifest"/)
   assert.match(indexHtml, /name="theme-color" content="#2d776c"/)
   assert.match(indexHtml, /rel="apple-touch-icon"/)
   assert.match(indexHtml, /apple-mobile-web-app-capable/)
@@ -52,7 +52,8 @@ test('Service Worker 不缓存鉴权接口，导航断网回退应用壳', () =>
 
 test('只在生产构建注册 Service Worker，避免开发态缓存干扰 HMR', () => {
   assert.match(main, /initPwa\(\)/)
-  assert.match(pwa, /register\('\/sw\.js', \{ scope: '\/' \}\)/)
+  assert.match(pwa, /const base = import\.meta\.env\.BASE_URL/)
+  assert.match(pwa, /register\(`\$\{base\}sw\.js`, \{ scope: base \}\)/)
   assert.match(pwa, /if \(env\?\.PROD\) registerServiceWorker\(\)/)
 })
 

@@ -89,6 +89,8 @@ const elementPlusOptimizeDeps = [
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   return {
+    // 部署在子路径时（如 /perf/）由 VITE_BASE_PATH 指定；默认根路径。
+    base: env.VITE_BASE_PATH || '/',
     plugins: [
       vue(),
       Components({

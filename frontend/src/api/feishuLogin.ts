@@ -50,9 +50,12 @@ export const FEISHU_REDIRECT_INTENT_KEY = 'planning_feishu_redirect_intent'
  */
 export function resolveFeishuRedirectUri(origin?: string): string {
   const base = origin || window.location.origin
+  // 子路径部署（VITE_BASE_PATH=/perf/）时回调查询要带上同样的前缀，
+  // 否则会落到站点根的另一个应用上。根路径部署时前缀为空，行为不变。
+  const prefix = import.meta.env.BASE_URL.replace(/\/+$/, '')
   // ⚠️ 去掉末尾斜杠 —— `https://x.com/` 与 `https://x.com` 是**两个不同的字符串**，
   //   飞书做的是精确匹配，末尾多一个斜杠就会被拒（Runbook §2.5.3 第 2 条）。
-  return `${base.replace(/\/+$/, '')}${FEISHU_CALLBACK_PATH}`
+  return `${base.replace(/\/+$/, '')}${prefix}${FEISHU_CALLBACK_PATH}`
 }
 
 /**

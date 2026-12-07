@@ -118,7 +118,7 @@ import DisputeCaseDetail from '@/views/dispute/DisputeCaseDetail.vue'
 import DisputeReviewPanel from '@/views/dispute/DisputeReviewPanel.vue'
 
 const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     // --- 独立页面（不套后台框架） ---
     { path: '/login', component: Login, meta: { public: true } },

@@ -56,7 +56,8 @@ export async function promptInstall(): Promise<'accepted' | 'dismissed' | 'unava
 function registerServiceWorker(): void {
   if (!('serviceWorker' in navigator)) return
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+    const base = import.meta.env.BASE_URL
+    navigator.serviceWorker.register(`${base}sw.js`, { scope: base }).catch(() => {
       // 注册失败不影响正常使用；常见原因是非 HTTPS 或浏览器禁用了 SW。
     })
   })

@@ -71,8 +71,11 @@ function handleSessionReplaced() {
   ).then(redirectToLogin, redirectToLogin)
 }
 
+// 子路径部署（VITE_BASE_PATH=/perf/）时 base 为 /perf/api；根路径时为 /api。
+const apiBase = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/api`
+
 export const http = axios.create({
-  baseURL: '/api',
+  baseURL: apiBase,
   timeout: 15000,
 })
 
