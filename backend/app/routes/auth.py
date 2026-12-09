@@ -243,6 +243,9 @@ ROLE_UI_PERMISSIONS: dict[str, list[str]] = {
         "leader:result-suggest:view",
         "leader:plan-adjust:view",
         "leader:team-ledger:view",
+        # ★ 周报（2026-12-09）：部门负责人填自己的周报、看本部门汇总
+        "weekly-report:submit",
+        "weekly-report:summary:view",
         # 部门负责人同样承担下属评分职责
         "performance:manager-review:view",
         # ★ BP-2：部门负责人同样要核对/裁定下属的剪辑工作量
@@ -267,6 +270,11 @@ ROLE_UI_PERMISSIONS: dict[str, list[str]] = {
         #    「看得到部门树」≠「能改板块开通范围」。
         #    板块开关会直接决定谁能访问剪辑工作量这类业务接口 ⇒ 必须是 HR 专属动作。
         "system:department-module:manage",
+        # ★ 周报维度设置（2026-12-09）—— 配置各部门主管的汇报指标
+        "system:weekly-report:manage",
+        # ★ 周报（2026-12-09）—— HR / 管理员看全部门汇总，并代未开通账号补录
+        "weekly-report:summary:view",
+        "weekly-report:submit",
         # 飞书组织同步管理（触发同步 / 查看批次、失败、对账）
         "system:feishu-sync:manage",
         # ★ BP-1：百度网盘产出校验管理（授权 / 手动取数 / 查看快照与批次）
@@ -294,6 +302,11 @@ ROLE_UI_PERMISSIONS: dict[str, list[str]] = {
         "system:knowledge:view",
         # ★ 部门功能板块隔离（2026-11-21）—— 管理员同 HR
         "system:department-module:manage",
+        # ★ 周报维度设置（2026-12-09）—— 配置各部门主管的汇报指标
+        "system:weekly-report:manage",
+        # ★ 周报（2026-12-09）—— HR / 管理员看全部门汇总，并代未开通账号补录
+        "weekly-report:summary:view",
+        "weekly-report:submit",
         # 飞书组织同步管理（触发同步 / 查看批次、失败、对账）
         "system:feishu-sync:manage",
         # ★ BP-1：百度网盘产出校验管理（授权 / 手动取数 / 查看快照与批次）

@@ -180,3 +180,23 @@ test('exposes the performance Q&A entry in every role workspace that can reach i
     '没有绩效看板权限的角色不应看到问答入口',
   )
 })
+
+test('exposes weekly report submission to department leaders', () => {
+  const permissions = ['leader:workbench:view', 'weekly-report:submit']
+  const leader = availableWorkspaces(permissions)[0]
+  assert.ok(leader)
+
+  const path = '/leader/weekly-report'
+  assert.ok(
+    visibleWorkspaceItems(leader, permissions).some(
+      (item) => item.label === '周报汇报' && item.path === path,
+    ),
+    '部门负责人工作台必须有「周报汇报」入口',
+  )
+  // 路径必须能归属到部门负责人工作区，且没有权限的角色看不到
+  assert.equal(workspaceForPath(path)?.id, 'leader')
+  assert.ok(
+    !visibleWorkspaceItems(leader, ['leader:workbench:view']).some((item) => item.path === path),
+    '没有周报提交权限时不应看到入口',
+  )
+})

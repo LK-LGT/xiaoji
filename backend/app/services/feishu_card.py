@@ -1354,6 +1354,445 @@ def build_leader_daily_status_card(
     return build_card(title=f"剪辑填报汇总 · {day}", elements=elements, header_template=header)
 
 
+# ===========================================================================
+# 周报（2026-12-09）—— 主管在飞书上汇报，**两种形式二选一**
+# ===========================================================================
+#
+# ⚠️⚠️ **两种形式是并行的两条通道，不要合并成一种**
+# -------------------------------------------------
+# 用户口径：主管可以用 Excel 表格填，也可以写文字，**看他自己喜欢哪种**。
+# ⇒ 选形式卡上就是两个按钮，点哪个走哪条通道：
+#
+#     文字汇报 → 动态表单卡（字段来自后台配置）→ 提交
+#     表格汇报 → 生成飞书在线表格 → 发链接 + 「我填完了」
+#
+# ⚠️ **文字表单里不放指标表格**
+# ---------------------------
+# 「指标表格」类字段（type=metric_table）属于表格汇报；放进文字表单
+# 等于把两种形式又搅在一起了。
+
+#: 一人负责多个部门时，先选这次交哪个部门
+ACTION_WEEKLY_REPORT_PICK_DEPT = "weekly_report_pick_dept"
+#: 打开「文字汇报」表单
+ACTION_WEEKLY_REPORT_TEXT_FORM = "weekly_report_text_form"
+#: 提交「文字汇报」表单（按钮在 form 内，值走 form_value）
+ACTION_WEEKLY_REPORT_TEXT_SUBMIT = "weekly_report_text_submit"
+#: 生成「表格汇报」的在线表格
+ACTION_WEEKLY_REPORT_SHEET_START = "weekly_report_sheet_start"
+#: 「我填完了」→ 读表存档
+ACTION_WEEKLY_REPORT_SHEET_DONE = "weekly_report_sheet_done"
+#: 打开「表格汇报」的**卡片内表格表单**（不用点链接，直接在聊天里填）
+ACTION_WEEKLY_REPORT_SHEET_FORM = "weekly_report_sheet_form"
+#: 提交「表格汇报」表单
+ACTION_WEEKLY_REPORT_SHEET_FORM_SUBMIT = "weekly_report_sheet_form_submit"
+
+#: 表格表单里默认给几行事项（飞书表单一行要 4+ 个输入框，给多了没人填得下去）
+WEEKLY_TABLE_FORM_ROWS = 5
+
+#: 飞书表单能接受的输入类型（只有这三种，**没有下拉/多选/文件**）
+_WEEKLY_INPUT_TYPES = {
+    "number": "text",
+    "select": "text",
+    "multiselect": "text",
+}
+
+
+def _weekly_field_hint(field: dict[str, Any]) -> str:
+    """字段提示语 —— 选项类字段把候选值写进 placeholder。"""
+    placeholder = str(field.get("placeholder") or "").strip()
+    options = [str(item) for item in field.get("options") or []]
+    field_type = field.get("type") or "text"
+    if field_type == "select" and options:
+        hint = "填其中一个：" + " / ".join(options)
+        return f"{placeholder}\n{hint}" if placeholder else hint
+    if field_type == "multiselect" and options:
+        hint = "可填多个，用逗号分隔：" + " / ".join(options)
+        return f"{placeholder}\n{hint}" if placeholder else hint
+    if field_type == "number":
+        return placeholder or "填数字"
+    return placeholder
+
+
+def build_weekly_report_department_card(
+    *,
+    week_key: str,
+    departments: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """一人负责几个部门时，先问**这次交哪个部门**。
+
+    ⚠️ 不能替他猜 —— 真实数据里同一个人是好几个部门的负责人
+    （客服部 / 售后小组 / 客服小组都是一个人），猜错就是错误绩效数据。
+    """
+    elements: list[dict[str, Any]] = [
+        _markdown(
+            f"**{week_key} 周报**\n\n"
+            "你同时负责几个部门，这次先选要交哪个部门的周报："
+        )
+    ]
+    for index, department in enumerate(departments):
+        button = _button(
+            str(department.get("name") or "未命名部门"),
+            ACTION_WEEKLY_REPORT_PICK_DEPT,
+            {
+                "week_key": week_key,
+                "department_id": str(department.get("id") or ""),
+            },
+            type="primary" if index == 0 else "default",
+            name=f"weekly_dept_{index}",
+        )
+        button["width"] = "fill"
+        elements.append(button)
+    return build_card(
+        title=f"周报 · {week_key}",
+        elements=elements,
+        header_template="blue",
+    )
+
+
+def build_weekly_report_choice_card(
+    *,
+    week_key: str,
+    department_name: str,
+    status_text: str = "",
+    department_id: str = "",
+) -> dict[str, Any]:
+    """给主管选**汇报形式**的卡：文字汇报 / 表格汇报。"""
+    elements: list[dict[str, Any]] = [
+        _markdown(
+            f"**{department_name} · {week_key} 周报**\n\n"
+            "两种方式选一种就行，看你喜欢哪种：\n"
+            "- **文字汇报**：按模板分栏写\n"
+            "- **表格汇报**：一行一件事，填指标和进展\n"
+            "两种都是在这里直接填，不用跳出去。"
+        )
+    ]
+    if status_text:
+        elements.append(_markdown(status_text))
+    # ⚠️ 两个按钮**平铺**，不用 column_set ——
+    #    本项目只用真机验证过的元素（button/markdown/form/table/div），
+    #    没验证过的容器在飞书里可能渲染成空白卡片且不报错。
+    text_button = _button(
+        "文字汇报（在这里填）",
+        ACTION_WEEKLY_REPORT_TEXT_FORM,
+        {"week_key": week_key, "department_id": department_id},
+        name="weekly_text_btn",
+    )
+    text_button["width"] = "fill"
+    sheet_button = _button(
+        "表格汇报（在这里填）",
+        ACTION_WEEKLY_REPORT_SHEET_FORM,
+        {"week_key": week_key, "department_id": department_id},
+        type="default",
+        name="weekly_sheet_btn",
+    )
+    sheet_button["width"] = "fill"
+    elements.extend([text_button, sheet_button])
+    return build_card(
+        title=f"周报 · {week_key}",
+        elements=elements,
+        header_template="blue",
+    )
+
+
+def build_weekly_report_text_form_card(
+    *,
+    week_key: str,
+    department_name: str,
+    fields: list[dict[str, Any]],
+    department_id: str = "",
+) -> dict[str, Any]:
+    """文字汇报表单卡 —— 字段**全部来自后台配置**，这里不写死。"""
+    elements: list[dict[str, Any]] = [
+        _markdown(
+            f"**{department_name} · {week_key} 文字周报**\n"
+            "按下面的栏位填，必填的不能空。"
+        )
+    ]
+    if not fields:
+        elements.append(
+            _markdown("⚠️ 本部门的文字汇报还没有配置栏位，请联系 HR 或管理员。")
+        )
+        return build_card(
+            title=f"文字周报 · {week_key}",
+            elements=elements,
+            header_template="red",
+        )
+
+    form_elements: list[dict[str, Any]] = []
+    for field in fields:
+        key = str(field.get("key") or "").strip()
+        title = str(field.get("title") or "").strip() or "未命名栏位"
+        if not key:
+            continue
+        field_type = field.get("type") or "text"
+        # ⚠️ 「指标表格」字段属于**表格汇报**，不进文字表单 ——
+        #    否则两种形式又被搅在一起（而飞书表单里也放不下表格）
+        if field_type == "metric_table":
+            continue
+        required = bool(field.get("required"))
+        form_elements.append(
+            {
+                "tag": "input",
+                "element_id": f"weekly_{key}",
+                "name": key,
+                "input_type": "multiline_text" if field_type == "text" else "text",
+                "label": _text(f"{title}{' · 必填' if required else ' · 选填'}"),
+                "label_position": "top",
+                "placeholder": _text(_weekly_field_hint(field)),
+                "default_value": str(field.get("default") or ""),
+                "required": required,
+                # ⚠️ 飞书 ``input_type=text`` 也支持 max_length，
+                #    但只有一个上限值 —— 文字类给足，选项/数字给短
+                "max_length": 2000 if field_type == "text" else 64,
+            }
+        )
+    if not form_elements:
+        elements.append(
+            _markdown("⚠️ 本部门的文字汇报还没有配置栏位，请联系 HR 或管理员。")
+        )
+        return build_card(
+            title=f"文字周报 · {week_key}",
+            elements=elements,
+            header_template="red",
+        )
+
+    form_elements.append(
+        _button(
+            "提交周报",
+            ACTION_WEEKLY_REPORT_TEXT_SUBMIT,
+            {"week_key": week_key, "department_id": department_id},
+            name="weekly_text_submit_btn",
+            form_action_type="submit",
+        )
+    )
+    form_elements[-1]["width"] = "fill"
+    elements.append(
+        {"tag": "form", "name": "weekly_text_form", "elements": form_elements}
+    )
+    return build_card(
+        title=f"文字周报 · {week_key}",
+        elements=elements,
+        header_template="blue",
+    )
+
+
+def build_weekly_report_table_form_card(
+    *,
+    week_key: str,
+    department_name: str,
+    config: dict[str, Any],
+    row_count: int = WEEKLY_TABLE_FORM_ROWS,
+    department_id: str = "",
+) -> dict[str, Any]:
+    """表格汇报表单卡 —— **在聊天里直接把表格填完**，不用点链接。
+
+    表格汇报 = 「指标行 + 事项行」两块，全部来自已发布配置：
+
+    - 指标行：一个指标一个输入框（目标是提示，填本周实际）；
+    - 事项行：一行一件事，`工作事项 / 本周进展 / 完成度 / 风险`
+      + 部门额外列（如客服部的「渠道」）。
+
+    ⚠️ 飞书卡片里**没有表格组件**（form 容器只认输入框和按钮），
+    所以这里用「按行编号的输入框」表达表格 —— 一行的 4 个框属于同一件事，
+    标签统一带「第 N 件」前缀。
+    ⚠️ 行数固定 ``row_count``：飞书表单里点「加一行」会把已填内容清空
+    （表单值只在提交时回传），所以不做动态加行；超过行数的部门用
+    在线表格版（``build_weekly_report_sheet_card``）。
+    """
+    metrics = [m for m in (config.get("metrics") or []) if m.get("active", True)]
+    extra_columns = [
+        str(column).strip()
+        for column in (config.get("extraColumns") or [])
+        if str(column).strip()
+    ]
+
+    elements: list[dict[str, Any]] = [
+        _markdown(
+            f"**{department_name} · {week_key} 表格周报**\n"
+            f"直接在下面填，一行一件事（最多 {row_count} 件）。"
+        )
+    ]
+
+    form_elements: list[dict[str, Any]] = []
+    if metrics:
+        for metric in metrics:
+            key = str(metric.get("metricKey") or "").strip()
+            if not key:
+                continue
+            name = str(metric.get("name") or "指标").strip()
+            target = str(metric.get("target") or "").strip()
+            unit = str(metric.get("unit") or "").strip()
+            target_text = f"{target}{unit}" if target else ""
+            label = f"指标 · {name}" + (f"（目标 {target_text}）" if target_text else "")
+            form_elements.append(
+                {
+                    "tag": "input",
+                    "element_id": f"weekly_m_{key}",
+                    "name": f"m__{key}",
+                    "input_type": "text",
+                    "label": _text(label),
+                    "label_position": "top",
+                    "placeholder": _text(
+                        f"填本周实际数字{f'（单位：{unit}）' if unit else ''}"
+                    ),
+                    "max_length": 32,
+                }
+            )
+    else:
+        elements.append(
+            _markdown("⚠️ 本部门的表格指标还没配置，请联系 HR 或管理员。")
+        )
+
+    for row in range(1, row_count + 1):
+        form_elements.append(
+            {
+                "tag": "input",
+                "element_id": f"weekly_r{row}_title",
+                "name": f"r{row}_title",
+                "input_type": "text",
+                "label": _text(f"第 {row} 件 · 工作事项"),
+                "label_position": "top",
+                "placeholder": _text("这件事叫什么，写具体"),
+                "max_length": 200,
+            }
+        )
+        form_elements.append(
+            {
+                "tag": "input",
+                "element_id": f"weekly_r{row}_progress",
+                "name": f"r{row}_progress",
+                "input_type": "multiline_text",
+                "label": _text(f"第 {row} 件 · 本周进展/结果"),
+                "label_position": "top",
+                "placeholder": _text("做到哪一步、结果是什么"),
+                "max_length": 1000,
+            }
+        )
+        form_elements.append(
+            {
+                "tag": "input",
+                "element_id": f"weekly_r{row}_completion",
+                "name": f"r{row}_completion",
+                "input_type": "text",
+                "label": _text(f"第 {row} 件 · 完成度"),
+                "label_position": "top",
+                "placeholder": _text("0-100，填 80 或 80%"),
+                "max_length": 8,
+            }
+        )
+        form_elements.append(
+            {
+                "tag": "input",
+                "element_id": f"weekly_r{row}_risk",
+                "name": f"r{row}_risk",
+                "input_type": "text",
+                "label": _text(f"第 {row} 件 · 风险/需协调（选填）"),
+                "label_position": "top",
+                "placeholder": _text("卡在哪、要谁配合"),
+                "max_length": 200,
+            }
+        )
+        for index, column in enumerate(extra_columns):
+            form_elements.append(
+                {
+                    "tag": "input",
+                    "element_id": f"weekly_r{row}_ex{index}",
+                    "name": f"r{row}_ex{index}",
+                    "input_type": "text",
+                    "label": _text(f"第 {row} 件 · {column}"),
+                    "label_position": "top",
+                    "placeholder": _text(column),
+                    "max_length": 100,
+                }
+            )
+
+    submit = _button(
+        "提交表格周报",
+        ACTION_WEEKLY_REPORT_SHEET_FORM_SUBMIT,
+        {"week_key": week_key, "department_id": department_id},
+        name="weekly_table_submit_btn",
+        form_action_type="submit",
+    )
+    submit["width"] = "fill"
+    form_elements.append(submit)
+    elements.append(
+        {"tag": "form", "name": "weekly_table_form", "elements": form_elements}
+    )
+    elements.append(
+        _markdown(
+            "只填有内容的行，空行会自动忽略。"
+            f"事项超过 {row_count} 件时，发「表格版」给我，我给你生成一张飞书表格填。"
+        )
+    )
+    return build_card(
+        title=f"表格周报 · {week_key}",
+        elements=elements,
+        header_template="blue",
+    )
+
+
+def build_weekly_report_sheet_card(
+    *,
+    week_key: str,
+    department_name: str,
+    sheet_url: str,
+    department_id: str = "",
+) -> dict[str, Any]:
+    """表格汇报卡（**在线表格版**）：给可编辑链接 + 「我填完了」。
+
+    ⚠️ 主管要的是「不用点链接、直接填」⇒ 主入口用
+    ``build_weekly_report_table_form_card``；这张卡只在
+    「事项超过表单行数」时作为补充手段保留。
+    """
+    elements: list[dict[str, Any]] = [
+        _markdown(
+            f"**{department_name} · {week_key} 表格周报**\n\n"
+            "表格已经按你们部门的模板铺好了，直接在飞书里打开填：\n"
+            f"[👉 打开周报表格]({sheet_url})\n\n"
+            "填完点下面的「我填完了」，系统会自己读表存档。"
+        )
+    ]
+    # ⚠️ 不放「打开表格」按钮 —— 带 url 的 button 点击时同样会上报回调，
+    #    会提前触发「我填完了」的读表校验。上面那条 markdown 链接够用了。
+    elements.append(
+        _button(
+            "我填完了",
+            ACTION_WEEKLY_REPORT_SHEET_DONE,
+            {"week_key": week_key, "department_id": department_id},
+            name="weekly_sheet_done_btn",
+        )
+    )
+    elements[-1]["width"] = "fill"
+    return build_card(
+        title=f"表格周报 · {week_key}",
+        elements=elements,
+        header_template="blue",
+    )
+
+
+def build_weekly_report_saved_card(
+    *,
+    week_key: str,
+    department_name: str,
+    form_type: str,
+    report_id: str = "",
+) -> dict[str, Any]:
+    """提交成功回执 —— 说清「交的是哪种形式」，方便主管确认。"""
+    label = "文字汇报" if form_type == "text" else "表格汇报"
+    lines = [
+        f"**{department_name} · {week_key} 周报已提交**",
+        f"形式：**{label}**",
+        "想改的话，重新点一次对应按钮再交一次就行，以最后一次为准。",
+    ]
+    if report_id:
+        lines.append(f"（编号 {report_id[:8]}）")
+    return build_card(
+        title=f"周报已提交 · {week_key}",
+        elements=[_markdown("\n".join(lines))],
+        header_template="green",
+    )
+
+
 __all__ = [
     "ACTION_CANCEL",
     "ACTION_CONFIRM",
@@ -1363,7 +1802,20 @@ __all__ = [
     "ACTION_SUBMIT_DAILY_METRIC",
     "ACTION_SUBMIT_LEADER_METRIC",
     "ACTION_SUBMIT_DRAFT",
+    "ACTION_WEEKLY_REPORT_PICK_DEPT",
+    "ACTION_WEEKLY_REPORT_SHEET_DONE",
+    "ACTION_WEEKLY_REPORT_SHEET_FORM",
+    "ACTION_WEEKLY_REPORT_SHEET_FORM_SUBMIT",
+    "ACTION_WEEKLY_REPORT_SHEET_START",
+    "ACTION_WEEKLY_REPORT_TEXT_FORM",
+    "ACTION_WEEKLY_REPORT_TEXT_SUBMIT",
     "CARD_SCHEMA_VERSION",
+    "WEEKLY_TABLE_FORM_ROWS",
+    "build_weekly_report_choice_card",
+    "build_weekly_report_saved_card",
+    "build_weekly_report_sheet_card",
+    "build_weekly_report_table_form_card",
+    "build_weekly_report_text_form_card",
     "build_card",
     "build_daily_metric_card",
     "build_daily_metric_pending_card",

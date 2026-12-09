@@ -66,6 +66,9 @@ INTENT_MANUAL_METRIC = "manual_metric"
 #: 考勤异议（写操作）—— 员工在对话框里核对月度考勤（2026-12-05）
 INTENT_ATTENDANCE = "attendance_dispute"
 
+#: 周报（写操作）—— 部门主管在飞书上交周报（2026-12-09）
+INTENT_WEEKLY_REPORT = "weekly_report"
+
 # ===========================================================================
 # ① 写操作指令 —— 表达固定，关键词可靠
 # ===========================================================================
@@ -107,6 +110,22 @@ MANUAL_METRIC_KEYWORDS: tuple[str, ...] = (
     "留存",
     "上报数据",
     "提交数据",
+)
+
+#: 周报（写操作）—— 2026-12-09
+#:
+#: ⚠️ **必须排在绩效问答之前** —— 「周报怎么写」在问答看来是绩效问题，
+#:    但主管说「周报」十有八九是要交周报；真问怎么写，卡里也说明了怎么填。
+#:
+#: ⚠️ 词表要**窄**：「报」单字会把「报数据」「报告」全抢走，
+#:    所以只收「周报」及其明确说法。
+WEEKLY_REPORT_KEYWORDS: tuple[str, ...] = (
+    "周报",
+    "写周报",
+    "填周报",
+    "交周报",
+    "周报汇报",
+    "提交周报",
 )
 
 # ===========================================================================
@@ -231,6 +250,11 @@ def detect_intent(text: str) -> str:
     if any(keyword in normalized for keyword in MONTH_PLAN_KEYWORDS):
         return INTENT_MONTH_PLAN
 
+    # ⚠️ 周报同样是**写操作**，排在绩效问答之前：
+    #    主管说「周报」先给交周报的卡，真不懂怎么填卡里有说明。
+    if any(keyword in normalized for keyword in WEEKLY_REPORT_KEYWORDS):
+        return INTENT_WEEKLY_REPORT
+
     from .feishu_scheme import INTENT as SCHEME_INTENT
     from .feishu_scheme import KEYWORDS as SCHEME_KEYWORDS
 
@@ -265,9 +289,11 @@ __all__ = [
     "INTENT_MONTH_PLAN",
     "INTENT_NONE",
     "INTENT_PERFORMANCE_QA",
+    "INTENT_WEEKLY_REPORT",
     "MANUAL_METRIC_KEYWORDS",
     "MONTH_PLAN_KEYWORDS",
     "PERFORMANCE_KEYWORDS",
+    "WEEKLY_REPORT_KEYWORDS",
     "detect_intent",
     "is_performance_related",
 ]

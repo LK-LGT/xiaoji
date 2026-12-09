@@ -120,6 +120,32 @@ class FeishuSheetsClient:
         )
 
     # ─────────────────────────────────────────────────────────────
+    # 读取
+    # ─────────────────────────────────────────────────────────────
+    def read_values(
+        self,
+        spreadsheet_token: str,
+        range_: str,
+    ) -> list[list[Any]]:
+        """读取一个范围的值（``range_`` 形如 ``"sheet1!A1:Z200"``）。
+
+        ⚠️ **返回的是二维数组，缺失的尾部单元格不会补齐** ——
+        解析时必须按列下标取值并对短行做兜底（``_cell``），
+        不能假设每行列数一致。
+
+        ⚠️ 权限前提不是「有链接」而是「应用是文档协作者或所有者」：
+        应用自己创建的表格天然满足；主管手工建的表格需要**加应用为协作者**，
+        否则这里会 403（``permission denied``）。
+        """
+        data = self.client._request(
+            "GET",
+            f"/sheets/v2/spreadsheets/{spreadsheet_token}/values/{range_}",
+        )
+        value_range = data.get("valueRange") or {}
+        values = value_range.get("values") or []
+        return [list(row) if isinstance(row, list) else [] for row in values]
+
+    # ─────────────────────────────────────────────────────────────
     # 权限
     # ─────────────────────────────────────────────────────────────
     def set_link_share(

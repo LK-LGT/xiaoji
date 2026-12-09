@@ -129,7 +129,6 @@ def test_colloquial_performance_questions_detected(text):
     [
         "今天中午吃什么",
         "今天天气不错",
-        "帮我写个周报",
         "你是谁",
         "哈哈哈",
         "在吗",
@@ -146,6 +145,15 @@ def test_unknown_returns_none_not_rejection(text):
     是为了让 ``detect_intent`` 保持**纯分类**语义、可单测。
     """
     assert feishu_bot.detect_intent(text) == feishu_intent.INTENT_NONE
+
+
+def test_weekly_report_request_is_routed_to_weekly_flow():
+    """提到「周报」→ 走周报通道（2026-12-09）。
+
+    ⚠️ 以前「帮我写个周报」被当成闲聊丢给模型兜底 —— 但它就是主管要交周报，
+    路由到周报卡（两种形式二选一）比让模型猜更有用。
+    """
+    assert feishu_bot.detect_intent("帮我写个周报") == feishu_intent.INTENT_WEEKLY_REPORT
 
 
 def test_empty_text_returns_none():

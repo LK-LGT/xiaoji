@@ -481,6 +481,26 @@ except Exception as e:
     import traceback
     traceback.print_exc()
 
+# ★ 周报维度设置（2026-12-09）：管理员后台配置各部门的汇报指标
+try:
+    from .routes import weekly_report_settings as weekly_report_settings_routes
+    app.include_router(weekly_report_settings_routes.router)
+    print("[APP] Weekly report settings router registered successfully")
+except Exception as e:
+    print(f"[APP] WARNING: Failed to register weekly report settings router: {e}")
+    import traceback
+    traceback.print_exc()
+
+# ★ 周报填报（2026-12-09）：主管提交文字版/表格版周报 + 上级汇总
+try:
+    from .routes import weekly_report as weekly_report_routes
+    app.include_router(weekly_report_routes.router)
+    print("[APP] Weekly report router registered successfully")
+except Exception as e:
+    print(f"[APP] WARNING: Failed to register weekly report router: {e}")
+    import traceback
+    traceback.print_exc()
+
 try:
     from .routes.v1 import attendance as attendance_routes
     app.include_router(attendance_routes.router)

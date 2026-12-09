@@ -60,6 +60,7 @@ import PlanAdjust from '@/views/leader/PlanAdjust.vue'
 import TeamLedger from '@/views/leader/TeamLedger.vue'
 import AiMonthPlanContext from '@/views/leader/AiMonthPlanContext.vue'
 import LeaderKnowledge from '@/views/leader/LeaderKnowledge.vue'
+import WeeklyReport from '@/views/leader/WeeklyReport.vue'
 
 import DepartmentDashboard from '@/views/department/DepartmentDashboard.vue'
 import MonthPlanApproval from '@/views/department/MonthPlanApproval.vue'
@@ -90,6 +91,7 @@ import OrgManagement from '@/views/system/OrgManagement.vue'
 //    **菜单入口已移除**（见 `navigation/workspaces.ts`）。
 import RetiredRoleManagement from '@/views/system/RetiredRoleManagement.vue'
 import DepartmentModules from '@/views/system/DepartmentModules.vue'
+import WeeklyReportSettings from '@/views/system/WeeklyReportSettings.vue'
 import WorkdayRules from '@/views/system/WorkdayRules.vue'
 import RetiredWeekPlanSupplement from '@/views/system/RetiredWeekPlanSupplement.vue'
 import AuditLog from '@/views/system/AuditLog.vue'
@@ -139,6 +141,7 @@ const router = createRouter({
 
     // --- 领导工作台 ---
     withAppShell('/leader/workbench', LeaderWorkbench, { permission: 'leader:workbench:view' }),
+    withAppShell('/leader/weekly-report', WeeklyReport, { permission: 'weekly-report:submit' }),
     withAppShell('/leader/employees/:ownerId/work', LeaderEmployeeWork, { permission: 'leader:workbench:view' }),
     withAppShell('/leader/my-month-plans', EmployeeMonthPlanList, { permission: 'leader:workbench:view' }),
     withAppShell('/leader/my-month-plans/new/edit', EmployeeMonthPlanEdit, { permission: 'leader:workbench:view' }),
@@ -282,6 +285,8 @@ const router = createRouter({
     // ★ 部门功能板块隔离（2026-11-21）—— 管理「哪个部门有哪些业务板块」
     // ⚠️ 用 `system:department-module:manage` —— HR 专属动作位
     withAppShell('/system/department-modules', DepartmentModules, { permission: 'system:department-module:manage' }),
+    // ★ 周报维度设置（2026-12-09）：管理员配置各部门主管的汇报指标
+    withAppShell('/system/weekly-report-settings', WeeklyReportSettings, { permission: 'system:weekly-report:manage' }),
     withAppShell('/system/workday-rules', WorkdayRules, { permission: 'system:workday:view' }),
     withAppShell('/system/week-plan-standard-supplements', RetiredWeekPlanSupplement, { permission: 'system:week-standard:view' }),
     withAppShell('/system/audits', AuditLog, { permission: 'system:audit:view' }),
