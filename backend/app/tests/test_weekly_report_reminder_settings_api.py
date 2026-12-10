@@ -31,6 +31,10 @@ from backend.app.domain.models import (
     HrDepartmentConfig,
 )
 from backend.app.domain.weekly_report_models import WeeklyReportReminderConfig
+from backend.app.routes.weekly_report_reminder_settings import (
+    TIME_ERROR,
+    WEEKDAY_ERROR,
+)
 
 PREFIX = "/v1/weekly-report-reminder"
 
@@ -213,7 +217,21 @@ def test_put_config_validates_time_and_weekday(client, hr_token, patch):
     assert resp.status_code == 422, resp.text
 
     body = json.dumps(resp.json(), ensure_ascii=False)
-    assert ("时间" in body) or ("星期" in body), body
+    expected = (
+        TIME_ERROR
+        if any(key.endswith("Time") for key in patch)
+        else WEEKDAY_ERROR
+    )
+    assert expected in body, body
+
+
+def test_PUT空对象按整表替换重置为默认(client, hr_token):
+    """PUT 是整体替换：空对象也会按模型默认值覆盖当前配置（非局部 patch）。"""
+    assert client.put(f"{PREFIX}/config", json=VALID_PAYLOAD).status_code == 200
+    resp = client.put(f"{PREFIX}/config", json={})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == DEFAULTS
+    assert client.get(f"{PREFIX}/config").json() == DEFAULTS
 
 
 def test_put_config_accepts_valid_values_after_rejection(client, hr_token):

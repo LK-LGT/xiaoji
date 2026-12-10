@@ -322,10 +322,11 @@ class WeeklyReportReminderConfig(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     #: 总开关
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    #: 0=周一 … 5=周五（默认周五）
+    #: 1=周一 … 7=周日（默认周五=5，ISO 口径，与 ``date.isoweekday()`` 一致）
     first_weekday: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
     first_time: Mapped[str] = mapped_column(String(5), default="17:00", nullable=False)
     second_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    #: 同 first_weekday：1=周一 … 7=周日（默认周一=1，ISO 口径）
     second_weekday: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     second_time: Mapped[str] = mapped_column(String(5), default="10:00", nullable=False)
     #: 是否给 HR 发本周汇总卡
