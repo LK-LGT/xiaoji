@@ -1419,6 +1419,7 @@ def build_weekly_report_department_card(
     *,
     week_key: str,
     departments: list[dict[str, Any]],
+    report_type: str = "department",
 ) -> dict[str, Any]:
     """一人负责几个部门时，先问**这次交哪个部门**。
 
@@ -1438,6 +1439,7 @@ def build_weekly_report_department_card(
             {
                 "week_key": week_key,
                 "department_id": str(department.get("id") or ""),
+                "report_type": report_type,
             },
             type="primary" if index == 0 else "default",
             name=f"weekly_dept_{index}",
@@ -1457,11 +1459,13 @@ def build_weekly_report_choice_card(
     department_name: str,
     status_text: str = "",
     department_id: str = "",
+    report_type: str = "department",
 ) -> dict[str, Any]:
-    """给主管选**汇报形式**的卡：文字汇报 / 表格汇报。"""
+    """选**汇报形式**的卡：文字汇报 / 表格汇报（员工与主管共用）。"""
+    label = "员工周报" if report_type == "employee" else "周报"
     elements: list[dict[str, Any]] = [
         _markdown(
-            f"**{department_name} · {week_key} 周报**\n\n"
+            f"**{department_name} · {week_key} {label}**\n\n"
             "两种方式选一种就行，看你喜欢哪种：\n"
             "- **文字汇报**：按模板分栏写\n"
             "- **表格汇报**：一行一件事，填指标和进展\n"
@@ -1476,14 +1480,22 @@ def build_weekly_report_choice_card(
     text_button = _button(
         "文字汇报（在这里填）",
         ACTION_WEEKLY_REPORT_TEXT_FORM,
-        {"week_key": week_key, "department_id": department_id},
+        {
+            "week_key": week_key,
+            "department_id": department_id,
+            "report_type": report_type,
+        },
         name="weekly_text_btn",
     )
     text_button["width"] = "fill"
     sheet_button = _button(
         "表格汇报（在这里填）",
         ACTION_WEEKLY_REPORT_SHEET_FORM,
-        {"week_key": week_key, "department_id": department_id},
+        {
+            "week_key": week_key,
+            "department_id": department_id,
+            "report_type": report_type,
+        },
         type="default",
         name="weekly_sheet_btn",
     )
@@ -1502,6 +1514,7 @@ def build_weekly_report_text_form_card(
     department_name: str,
     fields: list[dict[str, Any]],
     department_id: str = "",
+    report_type: str = "department",
 ) -> dict[str, Any]:
     """文字汇报表单卡 —— 字段**全部来自后台配置**，这里不写死。"""
     elements: list[dict[str, Any]] = [
@@ -1562,7 +1575,11 @@ def build_weekly_report_text_form_card(
         _button(
             "提交周报",
             ACTION_WEEKLY_REPORT_TEXT_SUBMIT,
-            {"week_key": week_key, "department_id": department_id},
+            {
+                "week_key": week_key,
+                "department_id": department_id,
+                "report_type": report_type,
+            },
             name="weekly_text_submit_btn",
             form_action_type="submit",
         )
@@ -1585,6 +1602,7 @@ def build_weekly_report_table_form_card(
     config: dict[str, Any],
     row_count: int = WEEKLY_TABLE_FORM_ROWS,
     department_id: str = "",
+    report_type: str = "department",
 ) -> dict[str, Any]:
     """表格汇报表单卡 —— **在聊天里直接把表格填完**，不用点链接。
 
@@ -1711,7 +1729,11 @@ def build_weekly_report_table_form_card(
     submit = _button(
         "提交表格周报",
         ACTION_WEEKLY_REPORT_SHEET_FORM_SUBMIT,
-        {"week_key": week_key, "department_id": department_id},
+        {
+            "week_key": week_key,
+            "department_id": department_id,
+            "report_type": report_type,
+        },
         name="weekly_table_submit_btn",
         form_action_type="submit",
     )
@@ -1739,6 +1761,7 @@ def build_weekly_report_sheet_card(
     department_name: str,
     sheet_url: str,
     department_id: str = "",
+    report_type: str = "department",
 ) -> dict[str, Any]:
     """表格汇报卡（**在线表格版**）：给可编辑链接 + 「我填完了」。
 
@@ -1760,7 +1783,11 @@ def build_weekly_report_sheet_card(
         _button(
             "我填完了",
             ACTION_WEEKLY_REPORT_SHEET_DONE,
-            {"week_key": week_key, "department_id": department_id},
+            {
+                "week_key": week_key,
+                "department_id": department_id,
+                "report_type": report_type,
+            },
             name="weekly_sheet_done_btn",
         )
     )

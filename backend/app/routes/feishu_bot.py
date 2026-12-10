@@ -1896,6 +1896,33 @@ async def _handle_leader_metric_submit(
     return {"code": 0, "message": "效果指标已提交"}
 
 
+def _weekly_report_status_text(
+    db: Session,
+    department_id: str,
+    week_key: str,
+    employee_id: str,
+    report_type: str,
+) -> str:
+    """选形式卡上的「本周已交过」提示（主管 / 员工共用）。"""
+    from ..services import weekly_report_store
+
+    report = weekly_report_store.find_report(
+        db,
+        department_id,
+        week_key,
+        employee_id,
+        report_type=report_type,
+    )
+    if report is None or report.status != weekly_report_store.STATUS_SUBMITTED:
+        return ""
+    label = (
+        "文字汇报"
+        if report.form_type == weekly_report_store.FORM_TEXT
+        else "表格汇报"
+    )
+    return f"本周已经交过（{label}）。要改的话，重新选一种形式再交一次即可。"
+
+
 def _handle_weekly_report_chat(
     db: Session,
     client: FeishuClient,
@@ -1910,7 +1937,6 @@ def _handle_weekly_report_chat(
     文字汇报 / 表格汇报，看他喜欢哪种，**不能只给一种**。
     """
     from ..services import feishu_weekly_report as weekly
-    from ..services import weekly_report_store
 
     employee = FeishuIdentityService(db).resolve_employee(
         open_id=open_id, user_id=user_id or ""
@@ -1927,16 +1953,41 @@ def _handle_weekly_report_chat(
 
     departments = weekly.leader_departments(db, employee)
     if not departments:
+        # ★ 2026-12-10：普通员工走员工周报流程；主管/HR/管理员看到明确提示
+        if weekly.is_employee_reporter(db, employee):
+            department = weekly.employee_department(db, employee)
+            week_key = week_key or weekly.current_week_key()
+            status_text = _weekly_report_status_text(
+                db,
+                department.id,
+                week_key,
+                employee.id,
+                weekly.REPORT_TYPE_EMPLOYEE,
+            )
+            feishu_bot.send_card(
+                client,
+                receive_id=open_id,
+                card=feishu_card.build_weekly_report_choice_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    status_text=status_text,
+                    department_id=department.id,
+                    report_type="employee",
+                ),
+            )
+            return {"code": 0, "message": "已发送员工周报卡片"}
         feishu_bot.send_card(
             client,
             receive_id=open_id,
             card=feishu_card.build_error_card(
-                "飞书周报只给**部门主管**用：系统里你不是任何部门的负责人。\n\n"
-                "如果应该有，请让 HR 在后台把你的部门负责人设成你；"
+                "飞书周报只给**部门负责人和普通员工**用：系统里你既不是任何"
+                "部门的负责人，也不是有资格填报员工周报的普通员工"
+                "（HR / 管理员 / 无部门账号不能走员工流程）。\n\n"
+                "如果应该有，请让 HR 在后台核对你的部门与账号状态；"
                 "也可以直接在网页端「周报汇报」里填。"
             ),
         )
-        return {"code": 0, "message": "不是部门主管"}
+        return {"code": 0, "message": "无员工周报资格"}
 
     week_key = week_key or weekly.current_week_key()
     # ⚠️ 一人多个部门（真实数据里很常见）→ 先让他选，**不替 he 猜**
@@ -1952,11 +2003,13 @@ def _handle_weekly_report_chat(
         return {"code": 0, "message": "已发送部门选择卡"}
 
     department = departments[0]
-    status_text = ""
-    report = weekly_report_store.find_report(db, department.id, week_key, employee.id)
-    if report is not None and report.status == weekly_report_store.STATUS_SUBMITTED:
-        label = "文字汇报" if report.form_type == "text" else "表格汇报"
-        status_text = f"本周已经交过（{label}）。要改的话，重新选一种形式再交一次即可。"
+    status_text = _weekly_report_status_text(
+        db,
+        department.id,
+        week_key,
+        employee.id,
+        weekly.REPORT_TYPE_DEPARTMENT,
+    )
     feishu_bot.send_card(
         client,
         receive_id=open_id,
@@ -1987,7 +2040,6 @@ async def _handle_weekly_report_action(
     不合并成一条路径。
     """
     from ..services import feishu_weekly_report as weekly
-    from ..services import weekly_report_store
     from ..services.feishu_sheets import FeishuSheetsClient
 
     action_name = action["action"]
@@ -2012,104 +2064,236 @@ async def _handle_weekly_report_action(
     week_key = str(value.get("week_key") or "").strip()
     week_key = week_key or weekly.current_week_key()
     department_id = str(value.get("department_id") or "").strip() or None
+    report_type = str(value.get("report_type") or "").strip() or "department"
 
     try:
-        # 先选部门 → 回「选形式」卡
-        if action_name == feishu_card.ACTION_WEEKLY_REPORT_PICK_DEPT:
-            department = weekly.require_leader_department(db, employee, department_id)
-            report = weekly_report_store.find_report(
-                db, department.id, week_key, employee.id
-            )
-            status_text = ""
-            if report is not None and report.status == weekly_report_store.STATUS_SUBMITTED:
-                label = "文字汇报" if report.form_type == "text" else "表格汇报"
-                status_text = (
-                    f"本周已经交过（{label}）。要改的话，重新选一种形式再交一次即可。"
+        # ★ 提醒卡「在飞书里填」→ 按**点击者角色**打开对应入口。
+        # 卡上只带 week_key，不带 role —— 转发后也按点击者判定。
+        if action_name == feishu_card.ACTION_WEEKLY_REPORT_REMINDER_START:
+            departments = weekly.leader_departments(db, employee)
+            if departments:
+                if len(departments) > 1:
+                    card = feishu_card.build_weekly_report_department_card(
+                        week_key=week_key,
+                        departments=[
+                            {"id": d.id, "name": d.name} for d in departments
+                        ],
+                        report_type="department",
+                    )
+                else:
+                    department = departments[0]
+                    card = feishu_card.build_weekly_report_choice_card(
+                        week_key=week_key,
+                        department_name=department.name,
+                        status_text=_weekly_report_status_text(
+                            db,
+                            department.id,
+                            week_key,
+                            employee.id,
+                            weekly.REPORT_TYPE_DEPARTMENT,
+                        ),
+                        department_id=department.id,
+                        report_type="department",
+                    )
+            elif weekly.is_employee_reporter(db, employee):
+                department = weekly.employee_department(db, employee)
+                card = feishu_card.build_weekly_report_choice_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    status_text=_weekly_report_status_text(
+                        db,
+                        department.id,
+                        week_key,
+                        employee.id,
+                        weekly.REPORT_TYPE_EMPLOYEE,
+                    ),
+                    department_id=department.id,
+                    report_type="employee",
                 )
-            card = feishu_card.build_weekly_report_choice_card(
-                week_key=week_key,
-                department_name=department.name,
-                status_text=status_text,
-                department_id=department.id,
-            )
+            else:
+                card = feishu_card.build_error_card(
+                    "飞书周报只给**部门主管和普通员工**用：你的账号既不是部门"
+                    "负责人，也不符合员工周报资格。\n\n"
+                    "请让 HR 核对你的部门与账号状态，或直接在网页端填写。"
+                )
             feishu_bot.send_card(client, receive_id=open_id, card=card)
             return {"code": 0, "message": "已发送周报卡片"}
-        department = weekly.require_leader_department(db, employee, department_id)
-        if action_name == feishu_card.ACTION_WEEKLY_REPORT_TEXT_FORM:
-            config = weekly.load_config(db, department)
-            card = feishu_card.build_weekly_report_text_form_card(
-                week_key=week_key,
-                department_name=department.name,
-                fields=weekly.text_fields(config),
-                department_id=department.id,
+
+        if report_type == "employee":
+            # ⚠️ 部门一律取**点击者自己的部门**，卡片上的 department_id 不可信
+            department = weekly.employee_department(db, employee)
+            if action_name == feishu_card.ACTION_WEEKLY_REPORT_TEXT_FORM:
+                config = weekly.employee_config(db, employee)
+                card = feishu_card.build_weekly_report_text_form_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    fields=weekly.text_fields(config),
+                    department_id=department.id,
+                    report_type="employee",
+                )
+            elif action_name == feishu_card.ACTION_WEEKLY_REPORT_TEXT_SUBMIT:
+                report = weekly.submit_employee_text_report(
+                    db,
+                    employee=employee,
+                    week_key=week_key,
+                    form_value=action["form_value"],
+                )
+                card = feishu_card.build_weekly_report_saved_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    form_type=report.form_type,
+                    report_id=report.id,
+                )
+            elif action_name == feishu_card.ACTION_WEEKLY_REPORT_SHEET_FORM:
+                config = weekly.employee_config(db, employee)
+                card = feishu_card.build_weekly_report_table_form_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    config=config,
+                    department_id=department.id,
+                    report_type="employee",
+                )
+            elif action_name == feishu_card.ACTION_WEEKLY_REPORT_SHEET_FORM_SUBMIT:
+                report = weekly.submit_employee_table_form(
+                    db,
+                    employee=employee,
+                    week_key=week_key,
+                    form_value=action["form_value"],
+                )
+                card = feishu_card.build_weekly_report_saved_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    form_type=report.form_type,
+                    report_id=report.id,
+                )
+            elif action_name == feishu_card.ACTION_WEEKLY_REPORT_SHEET_START:
+                info = weekly.create_employee_sheet_report(
+                    db,
+                    employee=employee,
+                    week_key=week_key,
+                    sheets=FeishuSheetsClient(client),
+                )
+                card = feishu_card.build_weekly_report_sheet_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    sheet_url=str(info.get("url") or ""),
+                    department_id=department.id,
+                    report_type="employee",
+                )
+            elif action_name == feishu_card.ACTION_WEEKLY_REPORT_SHEET_DONE:
+                report = weekly.submit_employee_sheet_report(
+                    db,
+                    employee=employee,
+                    week_key=week_key,
+                    form_value=action["form_value"],
+                    sheets=FeishuSheetsClient(client),
+                )
+                card = feishu_card.build_weekly_report_saved_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    form_type=report.form_type,
+                    report_id=report.id,
+                )
+            else:  # pragma: no cover - 调用点已按动作名分流
+                return {"code": 0, "message": "未知动作，已忽略"}
+        else:
+            # 先选部门 → 回「选形式」卡
+            if action_name == feishu_card.ACTION_WEEKLY_REPORT_PICK_DEPT:
+                department = weekly.require_leader_department(
+                    db, employee, department_id
+                )
+                card = feishu_card.build_weekly_report_choice_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    status_text=_weekly_report_status_text(
+                        db,
+                        department.id,
+                        week_key,
+                        employee.id,
+                        weekly.REPORT_TYPE_DEPARTMENT,
+                    ),
+                    department_id=department.id,
+                )
+                feishu_bot.send_card(client, receive_id=open_id, card=card)
+                return {"code": 0, "message": "已发送周报卡片"}
+            department = weekly.require_leader_department(
+                db, employee, department_id
             )
-        elif action_name == feishu_card.ACTION_WEEKLY_REPORT_TEXT_SUBMIT:
-            report = weekly.submit_text_report(
-                db,
-                employee=employee,
-                week_key=week_key,
-                form_value=action["form_value"],
-                department_id=department_id,
-            )
-            card = feishu_card.build_weekly_report_saved_card(
-                week_key=week_key,
-                department_name=department.name,
-                form_type=report.form_type,
-                report_id=report.id,
-            )
-        elif action_name == feishu_card.ACTION_WEEKLY_REPORT_SHEET_FORM:
-            # 表格汇报的主入口：**在卡片里直接填**，不用跳去飞书表格
-            config = weekly.load_config(db, department)
-            card = feishu_card.build_weekly_report_table_form_card(
-                week_key=week_key,
-                department_name=department.name,
-                config=config,
-                department_id=department.id,
-            )
-        elif action_name == feishu_card.ACTION_WEEKLY_REPORT_SHEET_FORM_SUBMIT:
-            report = weekly.submit_table_form(
-                db,
-                employee=employee,
-                week_key=week_key,
-                form_value=action["form_value"],
-                department_id=department_id,
-            )
-            card = feishu_card.build_weekly_report_saved_card(
-                week_key=week_key,
-                department_name=department.name,
-                form_type=report.form_type,
-                report_id=report.id,
-            )
-        elif action_name == feishu_card.ACTION_WEEKLY_REPORT_SHEET_START:
-            info = weekly.create_sheet_report(
-                db,
-                employee=employee,
-                week_key=week_key,
-                sheets=FeishuSheetsClient(client),
-                department_id=department_id,
-            )
-            card = feishu_card.build_weekly_report_sheet_card(
-                week_key=week_key,
-                department_name=department.name,
-                sheet_url=str(info.get("url") or ""),
-                department_id=department.id,
-            )
-        elif action_name == feishu_card.ACTION_WEEKLY_REPORT_SHEET_DONE:
-            report = weekly.submit_sheet_report(
-                db,
-                employee=employee,
-                week_key=week_key,
-                sheets=FeishuSheetsClient(client),
-                department_id=department_id,
-            )
-            card = feishu_card.build_weekly_report_saved_card(
-                week_key=week_key,
-                department_name=department.name,
-                form_type=report.form_type,
-                report_id=report.id,
-            )
-        else:  # pragma: no cover - 调用点已按动作名分流
-            return {"code": 0, "message": "未知动作，已忽略"}
+            if action_name == feishu_card.ACTION_WEEKLY_REPORT_TEXT_FORM:
+                config = weekly.load_config(db, department)
+                card = feishu_card.build_weekly_report_text_form_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    fields=weekly.text_fields(config),
+                    department_id=department.id,
+                )
+            elif action_name == feishu_card.ACTION_WEEKLY_REPORT_TEXT_SUBMIT:
+                report = weekly.submit_text_report(
+                    db,
+                    employee=employee,
+                    week_key=week_key,
+                    form_value=action["form_value"],
+                    department_id=department_id,
+                )
+                card = feishu_card.build_weekly_report_saved_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    form_type=report.form_type,
+                    report_id=report.id,
+                )
+            elif action_name == feishu_card.ACTION_WEEKLY_REPORT_SHEET_FORM:
+                # 表格汇报的主入口：**在卡片里直接填**，不用跳去飞书表格
+                config = weekly.load_config(db, department)
+                card = feishu_card.build_weekly_report_table_form_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    config=config,
+                    department_id=department.id,
+                )
+            elif action_name == feishu_card.ACTION_WEEKLY_REPORT_SHEET_FORM_SUBMIT:
+                report = weekly.submit_table_form(
+                    db,
+                    employee=employee,
+                    week_key=week_key,
+                    form_value=action["form_value"],
+                    department_id=department_id,
+                )
+                card = feishu_card.build_weekly_report_saved_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    form_type=report.form_type,
+                    report_id=report.id,
+                )
+            elif action_name == feishu_card.ACTION_WEEKLY_REPORT_SHEET_START:
+                info = weekly.create_sheet_report(
+                    db,
+                    employee=employee,
+                    week_key=week_key,
+                    sheets=FeishuSheetsClient(client),
+                    department_id=department_id,
+                )
+                card = feishu_card.build_weekly_report_sheet_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    sheet_url=str(info.get("url") or ""),
+                    department_id=department.id,
+                )
+            elif action_name == feishu_card.ACTION_WEEKLY_REPORT_SHEET_DONE:
+                report = weekly.submit_sheet_report(
+                    db,
+                    employee=employee,
+                    week_key=week_key,
+                    sheets=FeishuSheetsClient(client),
+                    department_id=department_id,
+                )
+                card = feishu_card.build_weekly_report_saved_card(
+                    week_key=week_key,
+                    department_name=department.name,
+                    form_type=report.form_type,
+                    report_id=report.id,
+                )
+            else:  # pragma: no cover - 调用点已按动作名分流
+                return {"code": 0, "message": "未知动作，已忽略"}
     except weekly.WeeklyReportFeishuError as exc:
         db.rollback()
         feishu_bot.send_card(
@@ -2267,6 +2451,7 @@ async def _handle_card_action(
         feishu_card.ACTION_WEEKLY_REPORT_SHEET_DONE,
         feishu_card.ACTION_WEEKLY_REPORT_SHEET_FORM,
         feishu_card.ACTION_WEEKLY_REPORT_SHEET_FORM_SUBMIT,
+        feishu_card.ACTION_WEEKLY_REPORT_REMINDER_START,
     ):
         return await _handle_weekly_report_action(db, client, action)
 

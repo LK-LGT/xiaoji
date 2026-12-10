@@ -1,4 +1,4 @@
-"""飞书端周报 —— **主管在飞书上汇报的两种形式**（2026-12-09）。
+"""飞书端周报 —— **主管 / 员工在飞书上汇报的两种形式**（2026-12-09，员工 2026-12-10）。
 
 ⚠️⚠️ **两种形式是「二选一」，不是「合并成一种」**
 --------------------------------------------------
@@ -9,14 +9,18 @@
 ⇒ 所以这里**两条独立通道**：
 
 ======================  ====================================================
-文字汇报                 小绩推一张动态表单卡 → 主管直接在小绩里填 → 提交存档
-表格汇报                 系统按部门模板生成**飞书在线表格** → 主管在表格里填
+文字汇报                 小绩推一张动态表单卡 → 直接在小绩里填 → 提交存档
+表格汇报                 系统按模板生成**飞书在线表格** → 在表格里填
                          → 点「我填完了」→ 系统按 spreadsheet_token 读表存档
 ======================  ====================================================
 
+主管用 ``report_type=department``，员工用 ``report_type=employee``；
+员工流程复用同一套卡片与解析，但**模板、归属部门、存储记录都按员工隔离**，
+且只有 ``weekly_report_eligibility.is_employee_reporter`` 认可的普通员工能走。
+
 两条通道写进**同一条** ``weekly_report`` 记录（同部门 + 同周 + 同人唯一），
 ``form_type`` 记最后提交的形态；另一种形态填过的内容**原样保留**，
-主管反悔换一种形式重新交，数据不会互相覆盖。
+反悔换一种形式重新交，数据不会互相覆盖。
 
 ⚠️ **模板字段全部来自后台配置**
 ------------------------------
@@ -41,18 +45,57 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..domain.models import Department, Employee
-from ..domain.weekly_report_models import WeeklyReport
+from ..domain.weekly_report_models import (
+    REPORT_TYPE_DEPARTMENT,
+    REPORT_TYPE_EMPLOYEE,
+    WeeklyReport,
+)
 from . import feishu_card
 from . import weekly_report_store as store
 from .feishu_sheets import LINK_SHARE_TENANT_EDITABLE, FeishuSheetsClient
 from .weekly_report_config import (
     FIELD_METRIC_TABLE,
     FIELD_MULTISELECT,
+    default_text_sections,
     serialize_effective_config,
     week_key_for,
 )
+from .weekly_report_eligibility import is_employee_reporter as _is_eligible_employee
 
 logger = logging.getLogger(__name__)
+
+__all__ = [
+    "BLANK_ITEM_ROWS",
+    "ITEM_HEADERS",
+    "METRIC_BLOCK_TITLE",
+    "METRIC_HEADERS",
+    "READ_RANGE_ROWS",
+    "REPORT_TYPE_DEPARTMENT",
+    "REPORT_TYPE_EMPLOYEE",
+    "TABLE_FORM_ROWS",
+    "WeeklyReportFeishuError",
+    "build_sheet_rows",
+    "create_employee_sheet_report",
+    "create_sheet_report",
+    "current_week_key",
+    "employee_config",
+    "employee_department",
+    "is_employee_reporter",
+    "leader_department",
+    "leader_departments",
+    "load_config",
+    "parse_sheet_values",
+    "parse_text_form",
+    "require_leader_department",
+    "submit_employee_sheet_report",
+    "submit_employee_table_form",
+    "submit_employee_text_report",
+    "submit_sheet_report",
+    "submit_table_form",
+    "submit_text_report",
+    "table_form_payload",
+    "text_fields",
+]
 
 #: 表格版事项区的固定骨架（行 = 一件事）
 ITEM_HEADERS: tuple[str, ...] = (
@@ -78,7 +121,7 @@ READ_RANGE_ROWS = 300
 
 
 class WeeklyReportFeishuError(Exception):
-    """飞书端周报的业务错误 —— ``str(exc)`` 直接进错误卡片给主管看。"""
+    """飞书端周报的业务错误 —— ``str(exc)`` 直接进错误卡片给填报人看。"""
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -172,6 +215,281 @@ def text_fields(config: dict[str, Any]) -> list[dict[str, Any]]:
         for field in config.get("fields") or []
         if (field.get("type") or "text") != FIELD_METRIC_TABLE
     ]
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# 员工周报（2026-12-10）—— 只有「有资格普通员工」能走
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def is_employee_reporter(db: Session, employee: Employee | None) -> bool:
+    """当前员工能否走**员工**周报流程（资格判定委托给唯一口径服务）。"""
+    return _is_eligible_employee(db, employee)
+
+
+def employee_department(db: Session, employee: Employee) -> Department:
+    """员工周报归属部门 —— 就是员工自己的部门，**不接受卡片传入的值**。"""
+    if not is_employee_reporter(db, employee):
+        raise WeeklyReportFeishuError(
+            "飞书员工周报只给**普通员工**填：你是部门负责人 / HR / 管理员，"
+            "请在主管端填报部门周报。"
+        )
+    department = employee.department
+    if department is None and employee.department_id:
+        department = db.get(Department, employee.department_id)
+    if department is None:
+        raise WeeklyReportFeishuError(
+            "你的账号还没有归属部门，无法填报员工周报。\n\n"
+            "请联系 HR 在后台补齐部门后再试。"
+        )
+    return department
+
+
+def _employee_context(
+    db: Session,
+    employee: Employee,
+) -> tuple[Department, dict[str, Any]]:
+    """（员工部门，已发布的员工模板）—— 提交类入口共用。"""
+    department = employee_department(db, employee)
+    config = serialize_effective_config(
+        db, department, report_type=REPORT_TYPE_EMPLOYEE
+    )
+    if not config.get("published"):
+        raise WeeklyReportFeishuError(
+            f"「{department.name}」的员工周报模板还没发布。\n\n"
+            "请先让 HR 或部门主管在后台**员工周报设置**里点「发布生效」，之后再填。"
+        )
+    config["metrics"] = [m for m in config.get("metrics") or [] if m.get("active")]
+    return department, config
+
+
+def employee_config(db: Session, employee: Employee) -> dict[str, Any]:
+    """员工端取模板：已发布用发布快照；未发布回退内置四段（不挡填草稿）。
+
+    ⚠️ 回退**只影响表单长相**，提交仍然要求模板已发布 ——
+    否则员工辛苦填完才被拒，体验更差。
+    """
+    department = employee_department(db, employee)
+    config = serialize_effective_config(
+        db, department, report_type=REPORT_TYPE_EMPLOYEE
+    )
+    config["metrics"] = [m for m in config.get("metrics") or [] if m.get("active")]
+    if not config.get("published"):
+        fields = default_text_sections()
+        config.update(
+            {
+                "fields": fields,
+                "textSections": fields,
+                "metrics": [],
+                "extraColumns": [],
+                "enabled": True,
+            }
+        )
+    return config
+
+
+def submit_employee_text_report(
+    db: Session,
+    *,
+    employee: Employee,
+    week_key: str,
+    form_value: dict[str, Any],
+) -> WeeklyReport:
+    """员工文字周报提交 → 存档（report_type=employee，与主管周报隔离）。"""
+    department, config = _employee_context(db, employee)
+    fields = text_fields(config)
+    content = parse_text_form(fields, form_value)
+    existing = store.find_report(
+        db,
+        department.id,
+        week_key,
+        employee.id,
+        report_type=REPORT_TYPE_EMPLOYEE,
+    )
+    metrics = store.load_metric_values(db, existing.id) if existing else []
+    items = store.load_items(db, existing.id) if existing else []
+    try:
+        store.validate_text_submission(content, metrics, fields)
+    except store.WeeklyReportValidationError as exc:
+        raise WeeklyReportFeishuError(str(exc)) from exc
+    return store.save_report(
+        db,
+        department_id=department.id,
+        reporter_id=employee.id,
+        week_key=week_key,
+        form_type=store.FORM_TEXT,
+        text_content=content,
+        metrics=metrics,
+        items=items,
+        submit=True,
+        config=config,
+        report_type=REPORT_TYPE_EMPLOYEE,
+    )
+
+
+def create_employee_sheet_report(
+    db: Session,
+    *,
+    employee: Employee,
+    week_key: str,
+    sheets: FeishuSheetsClient,
+) -> dict[str, Any]:
+    """生成（或复用）员工这一期的飞书在线表格。"""
+    department, config = _employee_context(db, employee)
+    report = store.find_report(
+        db,
+        department.id,
+        week_key,
+        employee.id,
+        report_type=REPORT_TYPE_EMPLOYEE,
+    )
+    if report is not None and report.sheet_token:
+        return {
+            "spreadsheet_token": report.sheet_token,
+            "url": report.sheet_url or "",
+            "reused": True,
+        }
+
+    created = sheets.create_spreadsheet(
+        f"{employee.name}-员工周报-{week_key}"
+    )
+    spreadsheet_token = str(created.get("spreadsheet_token") or "")
+    url = str(created.get("url") or "")
+    if not spreadsheet_token:
+        raise WeeklyReportFeishuError("生成飞书表格失败，请稍后重试或改用文字汇报。")
+
+    sheet_id = _first_sheet_id(sheets, spreadsheet_token)
+    rows = build_sheet_rows(
+        config,
+        department_name=department.name,
+        reporter_name=employee.name,
+        week_key=week_key,
+    )
+    width = max(len(row) for row in rows)
+    sheets.write_values(
+        spreadsheet_token,
+        f"{sheet_id}!A1:{_col_letter(width)}{len(rows)}",
+        rows,
+    )
+    sheets.set_link_share(spreadsheet_token, LINK_SHARE_TENANT_EDITABLE)
+
+    if report is None:
+        report = WeeklyReport(
+            report_type=REPORT_TYPE_EMPLOYEE,
+            department_id=department.id,
+            reporter_id=employee.id,
+            week_key=week_key,
+            form_type=store.FORM_SHEET,
+            status=store.STATUS_DRAFT,
+        )
+        db.add(report)
+    report.sheet_token = spreadsheet_token
+    report.sheet_url = url
+    report.template_snapshot = config.get("fields") or []
+    db.commit()
+    logger.info(
+        "飞书员工周报表格已生成 report_id=%s employee_id=%s week=%s",
+        report.id,
+        employee.id,
+        week_key,
+    )
+    return {"spreadsheet_token": spreadsheet_token, "url": url, "reused": False}
+
+
+def submit_employee_sheet_report(
+    db: Session,
+    *,
+    employee: Employee,
+    week_key: str,
+    form_value: dict[str, Any],
+    sheets: FeishuSheetsClient | None = None,
+) -> WeeklyReport:
+    """员工「我填完了」→ 读表 → 校验 → 存档。
+
+    ⚠️ ``form_value`` 与其它动作保持同一份回调结构（本入口不读它）；
+    表格内容一律按 ``report.sheet_token`` 从飞书读回，**不接受卡片传值**。
+    """
+    if sheets is None:
+        raise WeeklyReportFeishuError(
+            "缺少飞书表格客户端，无法读取表格。请重新点「表格汇报」再试。"
+        )
+    department, config = _employee_context(db, employee)
+    report = store.find_report(
+        db,
+        department.id,
+        week_key,
+        employee.id,
+        report_type=REPORT_TYPE_EMPLOYEE,
+    )
+    if report is None or not report.sheet_token:
+        raise WeeklyReportFeishuError(
+            "还没生成这一期的表格。\n\n请先点「表格汇报」拿到链接，填完再点「我填完了」。"
+        )
+
+    sheet_id = _first_sheet_id(sheets, report.sheet_token)
+    try:
+        values = sheets.read_values(
+            report.sheet_token, f"{sheet_id}!A1:AZ{READ_RANGE_ROWS}"
+        )
+    except Exception as exc:  # noqa: BLE001 - 飞书错误码五花八门，统一转用户话术
+        logger.warning(
+            "飞书员工周报读表失败 report_id=%s token=%s error=%s",
+            report.id,
+            report.sheet_token,
+            type(exc).__name__,
+        )
+        raise WeeklyReportFeishuError(
+            "打不开这张表格（可能已被删除或没有权限）。\n\n"
+            "请重新点「表格汇报」生成一张新的，填完再点「我填完了」。"
+        ) from exc
+
+    metrics, items = parse_sheet_values(values, config)
+    try:
+        store.validate_sheet_submission(metrics, items)
+    except store.WeeklyReportValidationError as exc:
+        raise WeeklyReportFeishuError(f"{exc}。\n\n在表格里补上后再点「我填完了」。") from exc
+
+    return store.save_report(
+        db,
+        department_id=department.id,
+        reporter_id=employee.id,
+        week_key=week_key,
+        form_type=store.FORM_SHEET,
+        text_content=dict(report.text_content or {}),
+        metrics=metrics,
+        items=items,
+        submit=True,
+        config=config,
+        report_type=REPORT_TYPE_EMPLOYEE,
+    )
+
+
+def submit_employee_table_form(
+    db: Session,
+    *,
+    employee: Employee,
+    week_key: str,
+    form_value: dict[str, Any],
+) -> WeeklyReport:
+    """员工「表格汇报」卡片内表单提交 → 校验 → 存档。"""
+    department, config = _employee_context(db, employee)
+    metrics, items = table_form_payload(config, form_value)
+    try:
+        store.validate_sheet_submission(metrics, items)
+        return store.save_report(
+            db,
+            department_id=department.id,
+            reporter_id=employee.id,
+            week_key=week_key,
+            form_type=store.FORM_SHEET,
+            metrics=metrics,
+            items=items,
+            submit=True,
+            config=config,
+            report_type=REPORT_TYPE_EMPLOYEE,
+        )
+    except store.WeeklyReportValidationError as exc:
+        raise WeeklyReportFeishuError(f"{exc}。\n\n补上后再点「提交表格周报」。") from exc
 
 
 # ─────────────────────────────────────────────────────────────────────────
