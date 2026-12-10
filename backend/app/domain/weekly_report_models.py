@@ -44,6 +44,11 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from .models import Base, _now, _uuid
 
+#: 主管周报（存量数据全部归这一类）
+REPORT_TYPE_DEPARTMENT = "department"
+#: 员工周报（与主管周报共用表，按 report_type 隔离）
+REPORT_TYPE_EMPLOYEE = "employee"
+
 
 class WeeklyReportDeptConfig(Base):
     """部门级周报配置（**草稿**：额外列、文字版段落、是否启用周报）。
@@ -54,6 +59,10 @@ class WeeklyReportDeptConfig(Base):
 
     __tablename__ = "weekly_report_dept_config"
 
+    #: department / employee —— 两套周报的部门配置互不影响
+    report_type: Mapped[str] = mapped_column(
+        String(16), primary_key=True, server_default=REPORT_TYPE_DEPARTMENT
+    )
     department_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("department.id"), primary_key=True
     )
@@ -79,12 +88,18 @@ class WeeklyReportConfigVersion(Base):
     __tablename__ = "weekly_report_config_version"
     __table_args__ = (
         UniqueConstraint(
-            "department_id", "version", name="uq_weekly_report_config_version"
+            "report_type",
+            "department_id",
+            "version",
+            name="uq_weekly_report_config_version",
         ),
         Index("ix_weekly_report_config_version_dept", "department_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    report_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=REPORT_TYPE_DEPARTMENT
+    )
     department_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("department.id"), nullable=False
     )
@@ -109,12 +124,18 @@ class WeeklyReportGeneralConfig(Base):
     管理员在这里维护「通用字段」，所有部门默认继承；
     部门可以改标题 / 提示语 / 必填 / 顺序，也可以加自己的字段，
     但**不能删掉通用字段**（避免各部门口径各说各话）。
+
+    2026-12-10 起按 ``report_type`` 一行：主管周报、员工周报各有一份通用
+    模板，互不覆盖；不再假设 id 固定为 1（员工模板行首次访问时懒创建）。
     """
 
     __tablename__ = "weekly_report_general_config"
 
-    #: 单行表，固定 1
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    #: department / employee，各自唯一
+    report_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=REPORT_TYPE_DEPARTMENT, unique=True
+    )
     #: 字段模板草稿：
     #: [{"key","title","placeholder","required","type","options","sortOrder","sheetColumn"}]
     fields: Mapped[list | None] = mapped_column(JSON, nullable=True)
@@ -132,10 +153,15 @@ class WeeklyReportGeneralVersion(Base):
 
     __tablename__ = "weekly_report_general_version"
     __table_args__ = (
-        UniqueConstraint("version", name="uq_weekly_report_general_version"),
+        UniqueConstraint(
+            "report_type", "version", name="uq_weekly_report_general_version"
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    report_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=REPORT_TYPE_DEPARTMENT
+    )
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     #: {"fields": [ {...} ]}
     payload: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
@@ -152,11 +178,19 @@ class WeeklyReportMetric(Base):
 
     __tablename__ = "weekly_report_metric"
     __table_args__ = (
-        UniqueConstraint("department_id", "metric_key", name="uq_weekly_report_metric_key"),
+        UniqueConstraint(
+            "report_type",
+            "department_id",
+            "metric_key",
+            name="uq_weekly_report_metric_key",
+        ),
         Index("ix_weekly_report_metric_dept", "department_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    report_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=REPORT_TYPE_DEPARTMENT
+    )
     department_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("department.id"), nullable=False
     )
@@ -179,13 +213,24 @@ class WeeklyReport(Base):
     __tablename__ = "weekly_report"
     __table_args__ = (
         UniqueConstraint(
-            "department_id", "week_key", "reporter_id", name="uq_weekly_report_period"
+            "report_type",
+            "department_id",
+            "week_key",
+            "reporter_id",
+            name="uq_weekly_report_period",
         ),
         Index("ix_weekly_report_week", "week_key"),
         Index("ix_weekly_report_dept_week", "department_id", "week_key"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    #: department（主管周报）/ employee（员工周报）
+    report_type: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        server_default=REPORT_TYPE_DEPARTMENT,
+        index=True,
+    )
     department_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("department.id"), nullable=False
     )
@@ -262,3 +307,63 @@ class WeeklyReportMetricValue(Base):
     mom: Mapped[str] = mapped_column(String(32), default="", nullable=False)
     note: Mapped[str] = mapped_column(Text, default="", nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class WeeklyReportReminderConfig(Base):
+    """员工周报提醒配置（单行表，id=1）。
+
+    默认周五 17:00 提醒一次；可再开一次「补提醒」（如周一 10:00）。
+    另可控制是否给 HR 发本周汇总卡。
+    """
+
+    __tablename__ = "weekly_report_reminder_config"
+
+    #: 单行表，固定 1
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    #: 总开关
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    #: 0=周一 … 5=周五（默认周五）
+    first_weekday: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
+    first_time: Mapped[str] = mapped_column(String(5), default="17:00", nullable=False)
+    second_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    second_weekday: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    second_time: Mapped[str] = mapped_column(String(5), default="10:00", nullable=False)
+    #: 是否给 HR 发本周汇总卡
+    hr_digest_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_now, onupdate=_now, nullable=False
+    )
+
+
+class WeeklyReportReminderLog(Base):
+    """提醒发送日志（唯一键去重：进程重启 / 多实例都不会重复发）。
+
+    ``(reminder_kind, week_key, employee_id)`` 唯一 —— 发送前先插一行，
+    冲突即表示已经发过，直接跳过。
+    """
+
+    __tablename__ = "weekly_report_reminder_log"
+    __table_args__ = (
+        UniqueConstraint(
+            "reminder_kind",
+            "week_key",
+            "employee_id",
+            name="uq_weekly_reminder_log",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    #: first / second
+    reminder_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    week_key: Mapped[str] = mapped_column(String(16), nullable=False)
+    employee_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    #: employee / leader
+    target_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_now, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
