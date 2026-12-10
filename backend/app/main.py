@@ -501,6 +501,16 @@ except Exception as e:
     import traceback
     traceback.print_exc()
 
+# ★ 员工周报（2026-12-10）：员工本人填报，只读写自己的报告
+try:
+    from .routes import employee_weekly_report as employee_weekly_report_routes
+    app.include_router(employee_weekly_report_routes.router)
+    print("[APP] Employee weekly report router registered successfully")
+except Exception as e:
+    print(f"[APP] WARNING: Failed to register employee weekly report router: {e}")
+    import traceback
+    traceback.print_exc()
+
 try:
     from .routes.v1 import attendance as attendance_routes
     app.include_router(attendance_routes.router)
