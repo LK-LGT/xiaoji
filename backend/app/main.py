@@ -707,6 +707,16 @@ def _startup() -> None:
         start_feishu_attendance_scheduler()
     except Exception:
         logging.getLogger(__name__).exception("启动飞书考勤同步失败")
+    try:
+        # ★ 员工周报提醒（2026-12-10，Task 8）
+        # 开关在 ``weekly_report_reminder_config.enabled``，线程每轮热读，
+        # 因此这里默认启动；未配置飞书凭证时内部只跳过发送。
+        from .services.weekly_report_reminder_scheduler import (
+            start as start_weekly_report_reminder,
+        )
+        start_weekly_report_reminder()
+    except Exception:
+        logging.getLogger(__name__).exception("启动员工周报提醒失败")
 
 
 @app.on_event("shutdown")
@@ -793,6 +803,14 @@ def _shutdown() -> None:
         stop_feishu_attendance_scheduler()
     except Exception:
         logging.getLogger(__name__).exception("停止飞书考勤同步失败")
+    try:
+        # ★ 员工周报提醒（2026-12-10，Task 8）
+        from .services.weekly_report_reminder_scheduler import (
+            stop as stop_weekly_report_reminder,
+        )
+        stop_weekly_report_reminder()
+    except Exception:
+        logging.getLogger(__name__).exception("停止员工周报提醒失败")
 
 
 # ---------------------------------------------------------------------------

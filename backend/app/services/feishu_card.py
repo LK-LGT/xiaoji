@@ -1385,6 +1385,8 @@ ACTION_WEEKLY_REPORT_SHEET_DONE = "weekly_report_sheet_done"
 ACTION_WEEKLY_REPORT_SHEET_FORM = "weekly_report_sheet_form"
 #: 提交「表格汇报」表单
 ACTION_WEEKLY_REPORT_SHEET_FORM_SUBMIT = "weekly_report_sheet_form_submit"
+#: 提醒卡片「在飞书里填」—— 回调后按员工/主管身份打开对应填报流程
+ACTION_WEEKLY_REPORT_REMINDER_START = "weekly_report_reminder_start"
 
 #: 表格表单里默认给几行事项（飞书表单一行要 4+ 个输入框，给多了没人填得下去）
 WEEKLY_TABLE_FORM_ROWS = 5
@@ -1793,6 +1795,105 @@ def build_weekly_report_saved_card(
     )
 
 
+def build_weekly_report_reminder_card(
+    *,
+    week_key: str,
+    is_leader: bool,
+    url: str,
+) -> dict[str, Any]:
+    """未提交周报的提醒卡（员工 / 部门主管共用）。
+
+    ⚠️ 「去网页填写」是**链接按钮**（``url``），「在飞书里填」是
+    **回调按钮**（Task 9 消费 ``ACTION_WEEKLY_REPORT_REMINDER_START``）。
+    ``url`` 为空时只发回调按钮 —— 不发一个点不开的相对链接。
+    """
+    if is_leader:
+        title = f"部门周报提醒 · {week_key}"
+        body = (
+            f"**{week_key} 部门周报还没提交**\n\n"
+            "请尽快完成本部门周报，提交后主管端汇总会自动更新。"
+        )
+        header_template = "orange"
+    else:
+        title = f"周报提醒 · {week_key}"
+        body = (
+            f"**{week_key} 周报还没提交**\n\n"
+            "请尽快完成本周周报；已经保存的草稿不会自动提交。"
+        )
+        header_template = "blue"
+
+    elements: list[dict[str, Any]] = [_markdown(body)]
+    if url:
+        web_button = _button(
+            "去网页填写",
+            ACTION_WEEKLY_REPORT_REMINDER_START,
+            {"week_key": week_key},
+            type="default",
+            url=url,
+            name="weekly_reminder_web",
+        )
+        web_button["width"] = "fill"
+        elements.append(web_button)
+    feishu_button = _button(
+        "在飞书里填",
+        ACTION_WEEKLY_REPORT_REMINDER_START,
+        {"week_key": week_key},
+        name="weekly_reminder_feishu",
+    )
+    feishu_button["width"] = "fill"
+    elements.append(feishu_button)
+    return build_card(
+        title=title,
+        elements=elements,
+        header_template=header_template,
+    )
+
+
+def build_weekly_report_digest_card(
+    *,
+    week_key: str,
+    departments: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """HR 汇总卡：各部门主管/员工周报的已交、应交、未交名单。
+
+    ``departments`` 每项：
+    ``{departmentId, departmentName, leaderSubmitted, employeeSubmitted,
+       employeeTotal, pendingNames}``。
+    """
+    elements: list[dict[str, Any]] = [
+        _markdown(f"**{week_key} 周报提交汇总**")
+    ]
+    if not departments:
+        elements.append(_markdown("本周没有已发布周报模板的部门。"))
+        return build_card(
+            title=f"周报提交汇总 · {week_key}",
+            elements=elements,
+            header_template="turquoise",
+        )
+
+    for row in departments:
+        name = str(row.get("departmentName") or "未命名部门")
+        leader_text = "已交" if row.get("leaderSubmitted") else "未交"
+        submitted = int(row.get("employeeSubmitted") or 0)
+        total = int(row.get("employeeTotal") or 0)
+        pending = [
+            str(item).strip()
+            for item in (row.get("pendingNames") or [])
+            if str(item).strip()
+        ]
+        lines = [f"**{name}**", f"主管周报：{leader_text}"]
+        lines.append(f"员工周报：{submitted}/{total}" if total else "员工周报：—")
+        if pending:
+            lines.append("未交：" + "、".join(pending))
+        elements.append(_markdown("\n".join(lines)))
+
+    return build_card(
+        title=f"周报提交汇总 · {week_key}",
+        elements=elements,
+        header_template="turquoise",
+    )
+
+
 __all__ = [
     "ACTION_CANCEL",
     "ACTION_CONFIRM",
@@ -1803,6 +1904,7 @@ __all__ = [
     "ACTION_SUBMIT_LEADER_METRIC",
     "ACTION_SUBMIT_DRAFT",
     "ACTION_WEEKLY_REPORT_PICK_DEPT",
+    "ACTION_WEEKLY_REPORT_REMINDER_START",
     "ACTION_WEEKLY_REPORT_SHEET_DONE",
     "ACTION_WEEKLY_REPORT_SHEET_FORM",
     "ACTION_WEEKLY_REPORT_SHEET_FORM_SUBMIT",
@@ -1812,6 +1914,8 @@ __all__ = [
     "CARD_SCHEMA_VERSION",
     "WEEKLY_TABLE_FORM_ROWS",
     "build_weekly_report_choice_card",
+    "build_weekly_report_digest_card",
+    "build_weekly_report_reminder_card",
     "build_weekly_report_saved_card",
     "build_weekly_report_sheet_card",
     "build_weekly_report_table_form_card",

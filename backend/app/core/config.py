@@ -524,6 +524,19 @@ class Settings(BaseSettings):
     #    （``test_feishu_oauth.py::test_oauth_config_surface_has_no_dead_settings``），
     #    加一个没人读的配置项会直接让 CI 挂掉。
 
+    # ─────────────────────────────────────────────────────────────
+    # ★ 员工周报提醒里的「去网页填写」链接（2026-12-10，Task 8）
+    #
+    # 调度器在后台线程里发卡，拿不到请求 Host ⇒ 必须显式配置前端地址。
+    # 例：https://perf.example.com（末尾不要带 /）。
+    # 留空时卡片**只发「在飞书里填」按钮**，不生成一个点不开的相对链接。
+    # ─────────────────────────────────────────────────────────────
+    weekly_report_web_base_url: str = ""
+
+    #: 员工周报提醒调度线程总开关（代码默认开启；测试进程由根 conftest 强制关闭）。
+    #: 业务开关仍是 ``weekly_report_reminder_config.enabled``（线程每轮热读）。
+    weekly_report_reminder_scheduler_enabled: bool = True
+
     @model_validator(mode="after")
     def _validate_auth_secret(self):
         """启动即校验认证密钥，避免弱密钥静默上线。"""
