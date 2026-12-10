@@ -116,8 +116,9 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
     title: '直属领导端',
     homePath: '/leader/workbench',
     permission: 'leader:workbench:view',
-    // `/weekly-report-summary` 与系统管理端共享（HR 与主管同一页面）
-    matches: ['/leader', '/weekly-report-summary'],
+    // `/weekly-report-summary` 与 `/system/weekly-report-settings` 与系统管理端共享
+    // （周报汇总 HR / 主管同一页面；员工周报模板 HR / 部门负责人同一页面）
+    matches: ['/leader', '/weekly-report-summary', '/system/weekly-report-settings'],
     items: [
       { label: '工作台', path: '/leader/workbench', icon: '▦', permission: 'leader:workbench:view' },
       { label: '我的月计划', path: '/leader/my-month-plans', icon: '□', permission: 'leader:workbench:view' },
@@ -127,6 +128,8 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
       { label: '周报汇报', path: '/leader/weekly-report', icon: '▥', permission: 'weekly-report:submit' },
       // ★ 周报汇总（2026-12-10）：部门主管看本部门主管 / 员工周报提交情况
       { label: '周报汇总', path: '/weekly-report-summary', icon: '▦', permission: 'weekly-report:summary:view' },
+      // ★ 员工周报模板（2026-12-10）：部门负责人只能维护本部门员工模板
+      { label: '员工周报模板', path: '/system/weekly-report-settings', icon: '▤', permission: 'weekly-report:employee-template:manage' },
       { label: '月计划审批', path: '/leader/month-plan-approval', icon: '✓', permission: 'leader:month-approval:view' },
       { label: '周计划审批', path: '/leader/week-plan-approval', icon: '▤', permission: 'leader:workbench:view' },
       { label: '日计划点评', path: '/leader/daily-review', icon: '✓', permission: 'leader:daily-review:view' },
@@ -190,6 +193,24 @@ export function hasPermission(permissions: readonly string[], required?: string)
   // 检查通配符权限（例如 "*" 表示所有权限）
   if (permissions.includes('*')) return true
   return false
+}
+
+/**
+ * 路由级「任一命中」权限判断。
+ *
+ * 员工周报模板页同时服务两类人：
+ * - HR / 管理员：`system:weekly-report:manage`
+ * - 部门负责人：`weekly-report:employee-template:manage`
+ *
+ * 旧调用仍传单个字符串，行为与 `hasPermission` 完全一致。
+ */
+export function hasAnyPermission(
+  permissions: readonly string[],
+  required?: string | readonly string[],
+) {
+  if (!required) return true
+  if (typeof required === 'string') return hasPermission(permissions, required)
+  return required.some((permission) => hasPermission(permissions, permission))
 }
 
 /**

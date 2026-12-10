@@ -1,6 +1,10 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { canAccessPath, defaultWorkspacePath, hasPermission } from '@/navigation/workspaces'
+import {
+  canAccessPath,
+  defaultWorkspacePath,
+  hasAnyPermission,
+} from '@/navigation/workspaces'
 import { resolveLegacyResultPath } from '@/navigation/resultRoutes'
 import { useAuthStore } from '@/stores/auth'
 import { pinia } from '@/stores'
@@ -11,6 +15,8 @@ declare module 'vue-router' {
   interface RouteMeta {
     public?: boolean
     permission?: string
+    /** 任一命中即可访问（用于 HR / 部门负责人共用的页面）。 */
+    permissions?: string[]
     passwordChange?: boolean
   }
 }
@@ -292,7 +298,10 @@ const router = createRouter({
     // ⚠️ 用 `system:department-module:manage` —— HR 专属动作位
     withAppShell('/system/department-modules', DepartmentModules, { permission: 'system:department-module:manage' }),
     // ★ 周报维度设置（2026-12-09）：管理员配置各部门主管的汇报指标
-    withAppShell('/system/weekly-report-settings', WeeklyReportSettings, { permission: 'system:weekly-report:manage' }),
+    // ★ 员工周报模板（2026-12-10）：部门负责人也可进入，但只能维护本部门员工模板
+    withAppShell('/system/weekly-report-settings', WeeklyReportSettings, {
+      permissions: ['system:weekly-report:manage', 'weekly-report:employee-template:manage'],
+    }),
     withAppShell('/system/workday-rules', WorkdayRules, { permission: 'system:workday:view' }),
     withAppShell('/system/week-plan-standard-supplements', RetiredWeekPlanSupplement, { permission: 'system:week-standard:view' }),
     withAppShell('/system/audits', AuditLog, { permission: 'system:audit:view' }),
@@ -326,8 +335,12 @@ router.beforeEach(async (to) => {
   if (!authStore.user?.forceChangePassword && to.path === '/change-password') return home || '/no-access'
   if (to.path === '/') return home || '/no-access'
   if (to.path === '/no-access') return home || true
-  const requiredPermission = typeof to.meta.permission === 'string' ? to.meta.permission : undefined
-  if (!hasPermission(permissions, requiredPermission)) {
+  const requiredPermissions = to.meta.permissions?.length
+    ? to.meta.permissions
+    : typeof to.meta.permission === 'string'
+      ? to.meta.permission
+      : undefined
+  if (!hasAnyPermission(permissions, requiredPermissions)) {
     ElMessage.warning('当前账号无权访问该页面')
     return home || '/no-access'
   }

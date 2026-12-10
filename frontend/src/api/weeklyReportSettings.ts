@@ -11,8 +11,6 @@
  *
  * ⚠️ **路径不带 `/v1`** —— vite 代理会重写（见 `vite.config.ts`）。
  */
-import { http } from './http'
-
 /** 字段类型：长文本 / 数字 / 单选 / 多选 / 指标表格。 */
 export type WeeklyReportFieldType =
   | 'text'
@@ -126,59 +124,4 @@ export interface SaveDeptConfigPayload {
     active?: boolean
   }>
   enabled?: boolean
-}
-
-type DeptConfigResponse = { item: WeeklyReportDeptConfig }
-type GeneralConfigResponse = { item: WeeklyReportGeneralConfig }
-
-export const weeklyReportSettingsApi = {
-  /** 所有部门的配置概览（后台左侧列表）。 */
-  listDepartments: () =>
-    http.get<{ items: WeeklyReportDeptSummary[] }, { items: WeeklyReportDeptSummary[] }>(
-      '/weekly-report-settings/departments',
-    ),
-
-  /** 某部门的完整配置（草稿内容 + 发布状态）。 */
-  getDepartment: (departmentId: string) =>
-    http.get<DeptConfigResponse, DeptConfigResponse>(
-      `/weekly-report-settings/departments/${encodeURIComponent(departmentId)}`,
-    ),
-
-  /** 整部门覆盖保存**草稿**（不生效，要再调 publishDepartment）。 */
-  saveDepartment: (departmentId: string, payload: SaveDeptConfigPayload) =>
-    http.put<DeptConfigResponse, DeptConfigResponse>(
-      `/weekly-report-settings/departments/${encodeURIComponent(departmentId)}`,
-      payload,
-    ),
-
-  /** 把草稿发布成新版本 —— 主管端这时才看到新维度。 */
-  publishDepartment: (departmentId: string) =>
-    http.post<DeptConfigResponse, DeptConfigResponse>(
-      `/weekly-report-settings/departments/${encodeURIComponent(departmentId)}/publish`,
-      {},
-    ),
-
-  /** 通用字段模板（全局一份）。 */
-  getGeneral: () =>
-    http.get<GeneralConfigResponse, GeneralConfigResponse>(
-      '/weekly-report-settings/general',
-    ),
-
-  /** 保存通用字段**草稿**（不生效，要再调 publishGeneral）。 */
-  saveGeneral: (fields: SaveFieldPayload[]) =>
-    http.put<GeneralConfigResponse, GeneralConfigResponse>(
-      '/weekly-report-settings/general',
-      { fields },
-    ),
-
-  /** 发布通用字段 —— 所有部门下一屏都会带上这次的改动。 */
-  publishGeneral: () =>
-    http.post<GeneralConfigResponse, GeneralConfigResponse>(
-      '/weekly-report-settings/general/publish',
-      {},
-    ),
-
-  /** 主管端：读自己部门的**已发布**配置（登录即可）。 */
-  getMyConfig: () =>
-    http.get<DeptConfigResponse, DeptConfigResponse>('/weekly-report-settings/my'),
 }

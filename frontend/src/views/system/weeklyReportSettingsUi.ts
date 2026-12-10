@@ -55,6 +55,65 @@ export function isReportTypeAllowed(
   return scope.reportTypeOptions.some((option) => option.value === reportType)
 }
 
+/** `/auth/me` 里与部门相关的字段（无部门时后端返回 null）。 */
+export interface SettingsUserIdentity {
+  deptId?: string | null
+  departmentName?: string | null
+}
+
+export interface OwnDepartment {
+  departmentId: string
+  departmentName: string
+}
+
+/**
+ * 部门负责人只能维护「自己部门」的员工模板，但 `GET /departments` 对
+ * 负责人是 403 ⇒ 必须从登录用户身上解析部门 id。
+ */
+export function resolveOwnDepartment(
+  user: SettingsUserIdentity | null | undefined,
+): OwnDepartment | null {
+  const departmentId = user?.deptId?.trim()
+  if (!departmentId) return null
+  return {
+    departmentId,
+    departmentName: user?.departmentName?.trim() || '本部门',
+  }
+}
+
+export type SettingsInitPlan =
+  | { mode: 'manager'; reportType: 'department' }
+  | {
+      mode: 'leader'
+      reportType: 'employee'
+      departmentId: string
+      departmentName: string
+    }
+  | { mode: 'no-department'; reportType: 'employee' }
+
+/**
+ * 页面初始化路径的唯一判定点：
+ * - HR / 管理员 → 部门列表 + 通用模板；
+ * - 负责人且有部门 → 只读本部门配置；
+ * - 负责人但无部门 → 明确提示，不发任何部门列表请求。
+ */
+export function buildSettingsInitPlan(
+  scope: WeeklyReportSettingsScope,
+  user: SettingsUserIdentity | null | undefined,
+): SettingsInitPlan {
+  if (scope.canManage) return { mode: 'manager', reportType: 'department' }
+
+  const ownDepartment = resolveOwnDepartment(user)
+  if (!ownDepartment) return { mode: 'no-department', reportType: 'employee' }
+
+  return {
+    mode: 'leader',
+    reportType: 'employee',
+    departmentId: ownDepartment.departmentId,
+    departmentName: ownDepartment.departmentName,
+  }
+}
+
 export const REMINDER_WEEKDAYS: ReadonlyArray<{ value: number; label: string }> = [
   { value: 1, label: '周一' },
   { value: 2, label: '周二' },

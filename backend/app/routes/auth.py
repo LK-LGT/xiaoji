@@ -740,6 +740,19 @@ async def login(
     }
 
 
+def _department_identity(employee: Employee | None) -> dict[str, str | None]:
+    """返回前端需要的部门身份字段；无部门时两个字段都显式为 null。
+
+    ``Employee.department`` 是 relationship，一次懒加载即可拿到名称，
+    不需要为每个请求额外发一条部门查询。
+    """
+    department = employee.department if employee is not None else None
+    return {
+        "deptId": department.id if department is not None else None,
+        "departmentName": department.name if department is not None else None,
+    }
+
+
 @router.get("/me")
 async def get_me(request: Request, db: Session = Depends(get_db)) -> dict:
     """获取当前用户信息，并校验离职/禁用状态与 Token 版本。"""
@@ -780,6 +793,8 @@ async def get_me(request: Request, db: Session = Depends(get_db)) -> dict:
                 "roles": resolved["roles"],
                 "permissions": resolved["permissions"],
                 "backendPermissions": resolved["backendPermissions"],
+                # 部门负责人维护本部门员工模板时需要 deptId；无部门则为 null。
+                **_department_identity(test_employee or employee),
                 # ⚠️ 测试账号也要有板块（否则前端菜单对测试账号不一致）
                 "modules": (
                     _resolve_modules(db, test_employee)
@@ -810,6 +825,8 @@ async def get_me(request: Request, db: Session = Depends(get_db)) -> dict:
             "roles": sorted(context.roles),
             "permissions": permissions,
             "backendPermissions": backend_permissions,
+            # 部门负责人维护本部门员工模板时需要 deptId；无部门则为 null。
+            **_department_identity(employee),
             # ⚠️ **部门可用的功能板块** —— 前端菜单按它过滤
             "modules": _resolve_modules(db, employee),
             # ⚠️ **板块菜单目录**（板块 → 子模块）—— 前端**动态渲染**用

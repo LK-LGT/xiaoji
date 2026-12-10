@@ -72,9 +72,10 @@ export interface AuthUser {
   username: string
   realName: string
   mobile: string
-  /** 部门 ID（飞书 department_id，string）。 */
-  deptId?: string
-  departmentName?: string
+  /** 部门 ID（飞书 department_id，string）；未归属部门时为 null。 */
+  deptId?: string | null
+  /** 部门名称；未归属部门时为 null。 */
+  departmentName?: string | null
   /** 项目组 ID（飞书 department_id，string）。 */
   groupId?: string
   status?: number

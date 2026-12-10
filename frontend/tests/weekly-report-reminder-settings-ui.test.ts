@@ -2,10 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import type { AuthUser } from '../src/api/auth.ts'
 import {
   REMINDER_WEEKDAYS,
+  buildSettingsInitPlan,
   isReportTypeAllowed,
   reminderWeekdayLabel,
+  resolveOwnDepartment,
   resolveSettingsScope,
 } from '../src/views/system/weeklyReportSettingsUi.ts'
 
@@ -69,9 +72,57 @@ test('leader is pinned to employee type and cannot manage department template', 
   assert.equal(isReportTypeAllowed(leaderScope, 'employee'), true)
   assert.equal(isReportTypeAllowed(resolveSettingsScope(['system:weekly-report:manage']), 'department'), true)
 
-  // 主管只能看自己的部门，不能用 HR 的部门列表接口。
-  assert.match(viewSource, /authStore\.user\?\.deptId/)
-  assert.match(viewSource, /if \(!scope\.value\.canManage\)[\s\S]*?getDepartmentConfig/)
+  // 用真实 AuthUser 形状验证「本部门 id」解析，而不是只看源码里有没有某个字符串。
+  const leaderUser: AuthUser = {
+    userId: 'u-leader',
+    username: 'leader',
+    realName: '销售负责人',
+    mobile: '',
+    deptId: 'D_SALES',
+    departmentName: '销售部',
+    forceChangePassword: false,
+    roles: ['department_leader'],
+    permissions: ['weekly-report:employee-template:manage'],
+  }
+  assert.deepEqual(resolveOwnDepartment(leaderUser), {
+    departmentId: 'D_SALES',
+    departmentName: '销售部',
+  })
+  assert.deepEqual(buildSettingsInitPlan(leaderScope, leaderUser), {
+    mode: 'leader',
+    reportType: 'employee',
+    departmentId: 'D_SALES',
+    departmentName: '销售部',
+  })
+
+  const noDeptUser: AuthUser = {
+    ...leaderUser,
+    deptId: null,
+    departmentName: null,
+  }
+  assert.equal(resolveOwnDepartment(noDeptUser), null)
+  assert.deepEqual(buildSettingsInitPlan(leaderScope, noDeptUser), {
+    mode: 'no-department',
+    reportType: 'employee',
+  })
+  assert.deepEqual(
+    buildSettingsInitPlan(resolveSettingsScope(['system:weekly-report:manage']), leaderUser),
+    { mode: 'manager', reportType: 'department' },
+  )
+
+  // 主管初始化分支只读本部门配置，绝不能走 HR 的部门列表 / 通用配置接口。
+  assert.match(viewSource, /plan\.mode === 'leader'/)
+  assert.match(viewSource, /loadDepartmentConfig\(plan\.departmentId\)/)
+  assert.match(
+    viewSource,
+    /weeklyReportApi\.getDepartmentConfig\(departmentId, reportType\.value\)/,
+  )
+  assert.match(viewSource, /当前账号未归属部门/)
+  const leaderBranchStart = viewSource.indexOf("plan.mode === 'leader'")
+  const leaderBranchEnd = viewSource.indexOf('await loadReminderConfig()', leaderBranchStart)
+  assert.ok(leaderBranchStart >= 0 && leaderBranchEnd > leaderBranchStart)
+  const leaderBranch = viewSource.slice(leaderBranchStart, leaderBranchEnd)
+  assert.doesNotMatch(leaderBranch, /getDepartments|getGeneralConfig/)
 })
 
 test('general fields are readonly for non-manager', () => {
@@ -102,6 +153,10 @@ test('settings page renders reminder section with weekday/time controls', () => 
   assert.match(viewSource, /v-model="reminder\.secondTime"/)
   assert.match(viewSource, /v-model="reminder\.hrDigestEnabled"/)
   assert.match(viewSource, /@click="saveReminder"/)
+  assert.match(viewSource, /<el-time-picker/)
+  assert.match(viewSource, /format="HH:mm"/)
+  assert.match(viewSource, /value-format="HH:mm"/)
+  assert.doesNotMatch(viewSource, /<el-time-select/)
 
   assert.match(apiSource, /getReminderConfig/)
   assert.match(apiSource, /updateReminderConfig/)

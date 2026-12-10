@@ -31,6 +31,7 @@ from sqlalchemy.pool import StaticPool
 from backend.app.core.db import get_db
 from backend.app.domain.models import Base, Department, Employee, SystemAdmin
 from backend.app.main import app
+from backend.app.routes.auth import _generate_token
 
 # 角色 + 飞书同步管理：只有管理员该有。
 FEISHU_SYNC_UI_PERM = "system:feishu-sync:manage"
@@ -44,6 +45,8 @@ ADMIN_ID = "b8663c7c"
 MANAGER_ID = "g426c684"
 LEADER_ID = "939931ba"
 EMPLOYEE_ID = "2aaf32ea"
+# 正常登录分支（不在 TEST_USERS 里）的无部门员工，用来验证 null 口径。
+NO_DEPT_ID = "no-dept-user"
 
 
 @pytest.fixture()
@@ -92,6 +95,17 @@ def client_with_org():
                 token_version=1,
             )
         )
+    session.add(
+        Employee(
+            id=NO_DEPT_ID,
+            name="无部门员工",
+            department_id=None,
+            manager_id=None,
+            employment_status="active",
+            account_status="enabled",
+            token_version=1,
+        )
+    )
     session.add(SystemAdmin(employee_id=ADMIN_ID, active=True))
     session.commit()
 
@@ -229,3 +243,33 @@ def test_login_still_works_after_token_version_bump(client_with_org: TestClient)
 
     resp = client_with_org.get("/v1/feishu/sync-organization/status", headers=headers)
     assert resp.status_code == 200, resp.text
+
+
+def test_me_returns_department_identity(client_with_org: TestClient) -> None:
+    """`/auth/me` 必须下发 deptId / departmentName（测试账号分支）。"""
+    data = _login(client_with_org, "biyumi", "biyumi123")
+    headers = {"Authorization": f"Bearer {data['accessToken']}"}
+
+    resp = client_with_org.get("/v1/auth/me", headers=headers)
+    assert resp.status_code == 200, resp.text
+    me = resp.json()["data"]
+
+    assert me["deptId"] == "D_SALES"
+    assert me["departmentName"] == "销售部"
+
+
+def test_me_returns_null_department_for_user_without_department(
+    client_with_org: TestClient,
+) -> None:
+    """正常登录分支：没有部门的员工两个字段都必须是 null，而不是缺字段。"""
+    token, _ = _generate_token(NO_DEPT_ID, "no-dept-user", 1)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    resp = client_with_org.get("/v1/auth/me", headers=headers)
+    assert resp.status_code == 200, resp.text
+    me = resp.json()["data"]
+
+    assert "deptId" in me
+    assert "departmentName" in me
+    assert me["deptId"] is None
+    assert me["departmentName"] is None

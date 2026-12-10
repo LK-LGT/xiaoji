@@ -46,6 +46,16 @@
       style="margin-bottom: 16px"
     />
 
+    <el-alert
+      v-if="noDepartment"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="当前账号未归属部门"
+      description="员工周报模板按部门维护；请先让 HR 把你的账号加入部门后再进入本页。"
+      style="margin-bottom: 16px"
+    />
+
     <div class="settings-layout">
       <div class="section-card dept-list">
         <div class="section-header">
@@ -325,11 +335,10 @@
                   :value="day.value"
                 />
               </el-select>
-              <el-time-select
+              <el-time-picker
                 v-model="reminder.firstTime"
-                start="00:00"
-                step="00:30"
-                end="23:30"
+                format="HH:mm"
+                value-format="HH:mm"
                 placeholder="选择时间"
                 style="width: 130px"
               />
@@ -353,12 +362,11 @@
                   :value="day.value"
                 />
               </el-select>
-              <el-time-select
+              <el-time-picker
                 v-model="reminder.secondTime"
                 :disabled="!reminder.secondEnabled"
-                start="00:00"
-                step="00:30"
-                end="23:30"
+                format="HH:mm"
+                value-format="HH:mm"
                 placeholder="选择时间"
                 style="width: 130px"
               />
@@ -402,6 +410,7 @@ import {
 } from './weeklyReportFields'
 import {
   REMINDER_WEEKDAYS,
+  buildSettingsInitPlan,
   isReportTypeAllowed,
   resolveSettingsScope,
 } from './weeklyReportSettingsUi'
@@ -435,6 +444,8 @@ const reportType = ref<WeeklyReportTemplateType>(
 )
 const ownDepartmentId = ref('')
 const ownDepartmentName = ref('')
+/** 负责人账号没有归属部门：不请求任何部门接口，直接给出明确状态。 */
+const noDepartment = ref(false)
 
 const generalForm = reactive({ fields: [] as EditableField[] })
 const generalStatus = reactive({
@@ -648,20 +659,23 @@ async function saveReminder() {
 }
 
 async function init() {
-  reportType.value = scope.value.defaultReportType
+  const plan = buildSettingsInitPlan(scope.value, authStore.user)
+  reportType.value = plan.reportType
 
-  if (!scope.value.canManage) {
-    ownDepartmentId.value = authStore.user?.deptId ?? ''
-    ownDepartmentName.value = authStore.user?.departmentName ?? ''
-    if (!ownDepartmentId.value) {
-      ElMessage.error('当前账号未归属部门，无法维护员工周报模板')
-      return
-    }
-    activeKey.value = ownDepartmentId.value
-    currentDeptId.value = ownDepartmentId.value
+  if (plan.mode === 'no-department') {
+    noDepartment.value = true
+    ElMessage.error('当前账号未归属部门，无法维护员工周报模板')
+    return
+  }
+
+  if (plan.mode === 'leader') {
+    ownDepartmentId.value = plan.departmentId
+    ownDepartmentName.value = plan.departmentName
+    activeKey.value = plan.departmentId
+    currentDeptId.value = plan.departmentId
     loading.value = true
     try {
-      await loadDepartmentConfig(ownDepartmentId.value)
+      await loadDepartmentConfig(plan.departmentId)
     } catch (error) {
       ElMessage.error(error instanceof Error ? error.message : '本部门模板加载失败')
     } finally {
