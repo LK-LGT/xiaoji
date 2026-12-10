@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -27,6 +27,10 @@ from sqlalchemy.orm import Session
 from ..core.db import get_db
 from ..dependencies import get_current_user
 from ..domain.models import Department, Employee
+from ..domain.weekly_report_models import (
+    REPORT_TYPE_DEPARTMENT,
+    REPORT_TYPE_EMPLOYEE,
+)
 from ..services.weekly_report_config import (
     has_weekly_report_manage,
     latest_general_version,
@@ -108,7 +112,27 @@ class GeneralConfigRequest(BaseModel):
 # ─────────────────────────────────────────────────────────────────────────
 
 
+def _resolve_report_type(
+    report_type: str = Query(
+        default=REPORT_TYPE_DEPARTMENT,
+        alias="reportType",
+        description="department=主管周报（默认），employee=员工周报",
+    ),
+) -> str:
+    """校验 ``reportType`` —— 只认主管/员工两套模板。
+
+    不传时默认 ``department``，与 2026-12-09 的旧行为完全一致。
+    """
+    if report_type not in (REPORT_TYPE_DEPARTMENT, REPORT_TYPE_EMPLOYEE):
+        raise HTTPException(
+            status_code=400,
+            detail="reportType 只能是 department 或 employee",
+        )
+    return report_type
+
+
 def _require_manage(db: Session, user: Employee) -> None:
+    """通用模板、主管周报部门模板：仅 HR / 系统管理员。"""
     if has_weekly_report_manage(db, user):
         return
     raise HTTPException(status_code=403, detail="仅HR与系统管理员可维护周报维度")
@@ -121,6 +145,32 @@ def _get_department(db: Session, department_id: str) -> Department:
     return department
 
 
+def _require_dept_or_manage(
+    db: Session,
+    user: Employee,
+    department_id: str,
+    report_type: str,
+) -> Department:
+    """部门模板写权限。
+
+    - ``department``（主管周报）：仅 ``system:weekly-report:manage``；
+    - ``employee``（员工周报）：HR / 管理员，或**本部门负责人**
+      （``Department.leader_id == user.id``）。
+
+    返回已取出的部门，避免调用方再查一次。
+    """
+    department = _get_department(db, department_id)
+    if has_weekly_report_manage(db, user):
+        return department
+    if report_type == REPORT_TYPE_EMPLOYEE and department.leader_id == user.id:
+        return department
+    if report_type == REPORT_TYPE_EMPLOYEE:
+        raise HTTPException(
+            status_code=403, detail="仅本部门负责人或HR/系统管理员可维护员工模板"
+        )
+    raise HTTPException(status_code=403, detail="仅HR与系统管理员可维护周报维度")
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # 端点
 # ─────────────────────────────────────────────────────────────────────────
@@ -130,8 +180,13 @@ def _get_department(db: Session, department_id: str) -> Department:
 def list_department_configs(
     db: Session = Depends(get_db),
     user: Employee = Depends(get_current_user),
+    report_type: str = Depends(_resolve_report_type),
 ) -> dict[str, Any]:
-    """所有部门的周报配置概览（后台左侧列表）。"""
+    """所有部门的周报配置概览（后台左侧列表）。
+
+    ⚠️ 列表只能由 HR / 管理员看：部门负责人若也放行，就会暴露
+    全部部门的员工模板。负责人在自己的编辑页用 ``GET /departments/{id}``。
+    """
     _require_manage(db, user)
     departments = list(
         db.scalars(
@@ -142,8 +197,10 @@ def list_department_configs(
     )
     items = []
     for department in departments:
-        metrics = list_metrics(db, department.id, active_only=False)
-        config = serialize_dept_config(db, department)
+        metrics = list_metrics(
+            db, department.id, active_only=False, report_type=report_type
+        )
+        config = serialize_dept_config(db, department, report_type=report_type)
         items.append(
             {
                 "departmentId": department.id,
@@ -165,11 +222,20 @@ def get_department_config(
     department_id: str,
     db: Session = Depends(get_db),
     user: Employee = Depends(get_current_user),
+    report_type: str = Depends(_resolve_report_type),
 ) -> dict[str, Any]:
-    """某个部门的完整配置（后台右侧编辑区）。"""
-    _require_manage(db, user)
-    department = _get_department(db, department_id)
-    return {"item": serialize_dept_config(db, department)}
+    """某个部门的完整配置（后台右侧编辑区）。
+
+    员工模板下本部门负责人可读自己的部门。
+    """
+    department = _require_dept_or_manage(
+        db, user, department_id, report_type
+    )
+    return {
+        "item": serialize_dept_config(
+            db, department, report_type=report_type
+        )
+    }
 
 
 @router.put("/departments/{department_id}")
@@ -178,14 +244,16 @@ def save_department_config(
     payload: DeptConfigRequest,
     db: Session = Depends(get_db),
     user: Employee = Depends(get_current_user),
+    report_type: str = Depends(_resolve_report_type),
 ) -> dict[str, Any]:
     """保存**草稿**（不生效 —— 要调 ``/publish`` 才下发主管端）。
 
     ⚠️ 删掉的指标**只删配置行**；历史周报的实填值存在
     ``weekly_report_metric_value``（已带名称/目标/单位快照），不受影响。
     """
-    _require_manage(db, user)
-    department = _get_department(db, department_id)
+    department = _require_dept_or_manage(
+        db, user, department_id, report_type
+    )
     fields = payload.fields if payload.fields is not None else payload.text_sections
     replace_dept_config(
         db,
@@ -196,16 +264,22 @@ def save_department_config(
         metrics=[m.model_dump(by_alias=True) for m in payload.metrics],
         fields=[f.model_dump(by_alias=True) for f in fields],
         enabled=payload.enabled,
+        report_type=report_type,
     )
     db.commit()
     logger.info(
-        "周报维度草稿已保存 department_id=%s metric_count=%s field_count=%s operator=%s",
+        "周报模板草稿已保存 report_type=%s department_id=%s metric_count=%s field_count=%s operator=%s",
+        report_type,
         department_id,
         len(payload.metrics),
         len(fields),
         user.id,
     )
-    return {"item": serialize_dept_config(db, department)}
+    return {
+        "item": serialize_dept_config(
+            db, department, report_type=report_type
+        )
+    }
 
 
 @router.post("/departments/{department_id}/publish")
@@ -213,34 +287,50 @@ def publish_department_config(
     department_id: str,
     db: Session = Depends(get_db),
     user: Employee = Depends(get_current_user),
+    report_type: str = Depends(_resolve_report_type),
 ) -> dict[str, Any]:
     """把草稿发布成新版本 —— **主管端只认发布版本**。
 
     内容与上一版一致时不新增版本（避免反复点发布堆版本号）。
+    员工模板下本部门负责人可发布自己的部门。
     """
-    _require_manage(db, user)
-    department = _get_department(db, department_id)
-    before = latest_published(db, department.id)
-    row = publish_dept_config(db, department, publisher_id=user.id)
+    department = _require_dept_or_manage(
+        db, user, department_id, report_type
+    )
+    before = latest_published(
+        db, department.id, report_type=report_type
+    )
+    row = publish_dept_config(
+        db, department, publisher_id=user.id, report_type=report_type
+    )
     db.commit()
     logger.info(
-        "周报维度已发布 department_id=%s version=%s created=%s operator=%s",
+        "周报模板已发布 report_type=%s department_id=%s version=%s created=%s operator=%s",
+        report_type,
         department_id,
         row.version,
         before is None or before.id != row.id,
         user.id,
     )
-    return {"item": serialize_dept_config(db, department)}
+    return {
+        "item": serialize_dept_config(
+            db, department, report_type=report_type
+        )
+    }
 
 
 @router.get("/general")
 def get_general_config(
     db: Session = Depends(get_db),
     user: Employee = Depends(get_current_user),
+    report_type: str = Depends(_resolve_report_type),
 ) -> dict[str, Any]:
-    """通用字段模板（所有部门继承的那一套）—— 后台编辑区用。"""
+    """通用字段模板（所有部门继承的那一套）—— 后台编辑区用。
+
+    ⚠️ 员工通用字段同样只有 HR / 管理员可改；部门负责人 403。
+    """
     _require_manage(db, user)
-    return {"item": serialize_general_config(db)}
+    return {"item": serialize_general_config(db, report_type=report_type)}
 
 
 @router.put("/general")
@@ -248,52 +338,62 @@ def save_general_config(
     payload: GeneralConfigRequest,
     db: Session = Depends(get_db),
     user: Employee = Depends(get_current_user),
+    report_type: str = Depends(_resolve_report_type),
 ) -> dict[str, Any]:
     """保存通用字段**草稿**（不生效，要调 ``/general/publish``）。"""
     _require_manage(db, user)
     replace_general_fields(
-        db, [f.model_dump(by_alias=True) for f in payload.fields]
+        db,
+        [f.model_dump(by_alias=True) for f in payload.fields],
+        report_type=report_type,
     )
     db.commit()
     logger.info(
-        "周报通用字段草稿已保存 field_count=%s operator=%s",
+        "周报通用字段草稿已保存 report_type=%s field_count=%s operator=%s",
+        report_type,
         len(payload.fields),
         user.id,
     )
-    return {"item": serialize_general_config(db)}
+    return {"item": serialize_general_config(db, report_type=report_type)}
 
 
 @router.post("/general/publish")
 def publish_general_config(
     db: Session = Depends(get_db),
     user: Employee = Depends(get_current_user),
+    report_type: str = Depends(_resolve_report_type),
 ) -> dict[str, Any]:
     """发布通用字段 —— 所有部门继承的字段立刻按这一版显示。
 
     ⚠️ 部门自己的字段/指标仍要各自发布；通用字段只是「公共那一层」。
     """
     _require_manage(db, user)
-    before = latest_general_version(db)
-    row = publish_general_fields(db, publisher_id=user.id)
+    before = latest_general_version(db, report_type=report_type)
+    row = publish_general_fields(
+        db, publisher_id=user.id, report_type=report_type
+    )
     db.commit()
     logger.info(
-        "周报通用字段已发布 version=%s created=%s operator=%s",
+        "周报通用字段已发布 report_type=%s version=%s created=%s operator=%s",
+        report_type,
         row.version,
         before is None or before.id != row.id,
         user.id,
     )
-    return {"item": serialize_general_config(db)}
+    return {"item": serialize_general_config(db, report_type=report_type)}
 
 
 @router.get("/my")
 def get_my_department_config(
     db: Session = Depends(get_db),
     user: Employee = Depends(get_current_user),
+    report_type: str = Depends(_resolve_report_type),
 ) -> dict[str, Any]:
-    """主管端读取自己部门的**已发布**配置 —— 用于动态渲染文字版/表格版周报。
+    """主管/员工端读取自己部门的**已发布**配置 —— 动态渲染周报。
 
     登录即可读，但只能读自己部门的；读的是最新发布快照，
     管理员改了草稿没发布时这里看不到（发布才生效）。
+    ``reportType`` 决定读主管模板还是员工模板。
     """
     department_id = getattr(user, "department_id", None)
     if not department_id:
@@ -301,6 +401,8 @@ def get_my_department_config(
     department = db.get(Department, department_id)
     if department is None:
         raise HTTPException(status_code=404, detail="部门不存在")
-    config = serialize_effective_config(db, department)
+    config = serialize_effective_config(
+        db, department, report_type=report_type
+    )
     config["metrics"] = [m for m in config["metrics"] if m["active"]]
     return {"item": config}
