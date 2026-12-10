@@ -33,6 +33,7 @@ from ..core.db import get_db
 from ..dependencies import get_current_user
 from ..domain.models import Department, Employee
 from ..domain.weekly_report_models import (
+    REPORT_TYPE_DEPARTMENT,
     WeeklyReport,
     WeeklyReportItem,
     WeeklyReportMetricValue,
@@ -258,9 +259,15 @@ def _serialize_report(db: Session, report: WeeklyReport) -> dict[str, Any]:
 
 
 def _find_report(
-    db: Session, department_id: str, week_key: str, reporter_id: str
+    db: Session,
+    department_id: str,
+    week_key: str,
+    reporter_id: str,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
 ) -> WeeklyReport | None:
-    return weekly_report_store.find_report(db, department_id, week_key, reporter_id)
+    return weekly_report_store.find_report(
+        db, department_id, week_key, reporter_id, report_type=report_type
+    )
 
 
 def _validate_submit(payload: ReportSaveRequest, config: dict) -> None:
@@ -313,7 +320,13 @@ def get_my_week(
     # 只读**已发布**快照：管理员改了草稿没点发布，主管端看到的仍是上一版
     config = serialize_effective_config(db, department)
     config["metrics"] = [m for m in config["metrics"] if m["active"]]
-    report = _find_report(db, department.id, week_key, user.id)
+    report = _find_report(
+        db,
+        department.id,
+        week_key,
+        user.id,
+        report_type=REPORT_TYPE_DEPARTMENT,
+    )
     return {
         "weekKey": week_key,
         "config": config,
@@ -356,6 +369,7 @@ def save_my_week(
         items=[item.model_dump() for item in payload.items],
         submit=payload.submit,
         config=config,
+        report_type=REPORT_TYPE_DEPARTMENT,
     )
     return {"item": _serialize_report(db, report)}
 
@@ -383,9 +397,11 @@ def weekly_report_summary(
 
     items = []
     for department in departments:
+        # 汇总只看主管周报；员工周报（report_type=employee）由 overview 单独统计
         reports = list(
             db.scalars(
                 select(WeeklyReport).where(
+                    WeeklyReport.report_type == REPORT_TYPE_DEPARTMENT,
                     WeeklyReport.department_id == department.id,
                     WeeklyReport.week_key == week_key,
                 )
@@ -430,7 +446,12 @@ def get_report(
     db: Session = Depends(get_db),
     user: Employee = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """读一期周报详情。同部门领导可读本部门，HR/管理员可读全部。"""
+    """读一期周报详情。同部门领导可读本部门，HR/管理员可读全部。
+
+    ⚠️ 主管周报与员工周报共用这张表：这里只按 **部门 / 汇报人** 判权，
+    不按 ``report_type`` 猜权限 —— 别的部门主管、同部门普通同事即使拿到
+    员工报告 id 也读不到；员工本人（``reporter_id``）可读自己的报告。
+    """
     report = db.get(WeeklyReport, report_id)
     if report is None:
         raise HTTPException(status_code=404, detail="周报不存在")

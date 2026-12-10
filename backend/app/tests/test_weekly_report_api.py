@@ -595,3 +595,95 @@ def test_report_detail_permissions(client, db, org):
 def test_report_detail_404(client, db, org):
     _as(client, db, "E_HR")
     assert client.get(f"{PREFIX}/no-such-id").status_code == 404
+
+
+# ── 按 report_type 隔离（2026-12-10，任务 3） ─────────────────────────
+
+
+def test_my_week_ignores_employee_report_of_same_person(client, db, org):
+    """同一人同周有 employee 报告时，主管端 /my 不能把它当主管周报读出来。"""
+    from backend.app.domain.weekly_report_models import REPORT_TYPE_EMPLOYEE
+
+    db.add(
+        WeeklyReport(
+            department_id="D_KEFU",
+            reporter_id="E_KEFU_LEADER",
+            week_key="2026-W50",
+            report_type=REPORT_TYPE_EMPLOYEE,
+            form_type="text",
+            status="SUBMITTED",
+            text_content={"done": "员工版"},
+        )
+    )
+    db.commit()
+
+    _as(client, db, "E_KEFU_LEADER")
+    data = client.get(f"{PREFIX}/my", params={"weekKey": "2026-W50"}).json()
+    assert data["report"] is None
+
+
+def test_summary_ignores_employee_reports(client, db, org):
+    """部门只有员工提交、主管未提交时，汇总里的 submitted 仍为 False。"""
+    from backend.app.domain.weekly_report_models import REPORT_TYPE_EMPLOYEE
+
+    db.add(
+        WeeklyReport(
+            department_id="D_KEFU",
+            reporter_id="E_KEFU_STAFF",
+            week_key="2026-W50",
+            report_type=REPORT_TYPE_EMPLOYEE,
+            form_type="text",
+            status="SUBMITTED",
+            text_content={"done": "员工周报"},
+        )
+    )
+    db.commit()
+
+    _as(client, db, "E_HR")
+    data = client.get(f"{PREFIX}/summary", params={"weekKey": "2026-W50"}).json()
+    kefu = next(i for i in data["items"] if i["departmentId"] == "D_KEFU")
+    assert kefu["submitted"] is False
+    assert kefu["reportId"] is None
+    assert data["submittedCount"] == 0
+
+
+def test_employee_report_detail_not_exposed_cross_department(client, db, org):
+    """员工报告不能因为拿到 report_id 就跨部门 / 跨人读到。"""
+    from backend.app.domain.weekly_report_models import REPORT_TYPE_EMPLOYEE
+
+    report = WeeklyReport(
+        department_id="D_KEFU",
+        reporter_id="E_KEFU_STAFF",
+        week_key="2026-W50",
+        report_type=REPORT_TYPE_EMPLOYEE,
+        form_type="text",
+        status="SUBMITTED",
+        text_content={"done": "员工周报"},
+    )
+    db.add(report)
+    db.add(
+        Employee(
+            id="E_KEFU_STAFF2",
+            name="客服专员二",
+            department_id="D_KEFU",
+            employment_status="active",
+            account_status="enabled",
+        )
+    )
+    db.commit()
+
+    # 本人 reporter 可读自己
+    _as(client, db, "E_KEFU_STAFF")
+    assert client.get(f"{PREFIX}/{report.id}").status_code == 200
+
+    # 同部门普通同事不可读
+    _as(client, db, "E_KEFU_STAFF2")
+    assert client.get(f"{PREFIX}/{report.id}").status_code == 403
+
+    # 其他部门主管不可读
+    _as(client, db, "E_ZHIBO_LEADER")
+    assert client.get(f"{PREFIX}/{report.id}").status_code == 403
+
+    # HR（manage）可读
+    _as(client, db, "E_HR")
+    assert client.get(f"{PREFIX}/{report.id}").status_code == 200

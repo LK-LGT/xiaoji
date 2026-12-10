@@ -34,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..domain.weekly_report_models import (
+    REPORT_TYPE_DEPARTMENT,
     WeeklyReport,
     WeeklyReportItem,
     WeeklyReportMetricValue,
@@ -72,10 +73,16 @@ def find_report(
     department_id: str,
     week_key: str,
     reporter_id: str,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
 ) -> WeeklyReport | None:
-    """同一部门 + 同一周 + 同一人只有一条周报。"""
+    """同一 ``report_type`` + 部门 + 周 + 人只有一条周报。
+
+    ⚠️ 主管周报（``department``）与员工周报（``employee``）共用一张表，
+    查的时候**必须带类型**，否则同一个人同周的另一类报告会被误取。
+    """
     return db.scalars(
         select(WeeklyReport).where(
+            WeeklyReport.report_type == report_type,
             WeeklyReport.department_id == department_id,
             WeeklyReport.week_key == week_key,
             WeeklyReport.reporter_id == reporter_id,
@@ -268,20 +275,25 @@ def save_report(
     submit: bool,
     config: dict[str, Any],
     commit: bool = True,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
 ) -> WeeklyReport:
-    """保存草稿或提交（同一部门 + 周 + 人覆盖写）。
+    """保存草稿或提交（同一 ``report_type`` + 部门 + 周 + 人覆盖写）。
 
     Args:
         config: ``serialize_effective_config`` 的结果（已发布快照），
             用来**快照指标口径**与模板字段。
         submit: ``False`` 存草稿，``True`` 提交。
+        report_type: ``department``（主管周报，默认）或 ``employee``（员工周报）。
 
     ⚠️ **指标值 / 事项整体 delete + insert** —— 页面上删掉的行必须真删掉；
     ⚠️ **口径快照取已发布配置**，管理员之后再改指标不影响这一期。
     """
-    report = find_report(db, department_id, week_key, reporter_id)
+    report = find_report(
+        db, department_id, week_key, reporter_id, report_type=report_type
+    )
     if report is None:
         report = WeeklyReport(
+            report_type=report_type,
             department_id=department_id,
             reporter_id=reporter_id,
             week_key=week_key,
@@ -361,8 +373,10 @@ def save_report(
     else:
         db.flush()
     logger.info(
-        "周报已保存 report_id=%s department_id=%s week=%s form=%s status=%s",
+        "周报已保存 report_id=%s report_type=%s department_id=%s week=%s "
+        "form=%s status=%s",
         report.id,
+        report_type,
         department_id,
         week_key,
         form_type,
