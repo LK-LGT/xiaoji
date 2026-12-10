@@ -1,5 +1,9 @@
 <template>
   <div class="field-editor">
+    <p v-if="readonly" class="field-editor-readonly">
+      通用字段由 HR 配置，部门负责人不可修改。
+    </p>
+
     <div class="field-row field-row-head">
       <span class="col-handle">拖动</span>
       <span>字段名</span>
@@ -16,8 +20,8 @@
       :key="row.key ?? `new-${index}`"
       class="field-row"
       :class="{ 'field-row-dragging': dragIndex === index }"
-      draggable="true"
-      @dragstart="dragIndex = index"
+      :draggable="!readonly"
+      @dragstart="startDrag(index)"
       @dragover.prevent
       @drop="dropAt(index)"
       @dragend="dragIndex = null"
@@ -26,11 +30,16 @@
         {{ isInherited(row) ? '通用' : '⋮⋮' }}
       </span>
 
-      <el-input v-model="row.title" maxlength="32" placeholder="例如：本周完成" />
+      <el-input
+        v-model="row.title"
+        maxlength="32"
+        placeholder="例如：本周完成"
+        :disabled="readonly"
+      />
 
       <el-select
         v-model="row.type"
-        :disabled="isInherited(row)"
+        :disabled="readonly || isInherited(row)"
         style="width: 100%"
       >
         <el-option
@@ -44,44 +53,61 @@
       <el-input
         v-model="row.optionsText"
         maxlength="500"
-        :disabled="row.type !== 'select' && row.type !== 'multiselect'"
+        :disabled="readonly || (row.type !== 'select' && row.type !== 'multiselect')"
         :placeholder="row.type === 'select' || row.type === 'multiselect' ? '优秀、良好、差' : '—'"
       />
 
-      <el-input v-model="row.placeholder" maxlength="200" placeholder="输入框里的灰色提示" />
+      <el-input
+        v-model="row.placeholder"
+        maxlength="200"
+        placeholder="输入框里的灰色提示"
+        :disabled="readonly"
+      />
 
       <span class="col-center">
-        <el-switch v-model="row.required" />
+        <el-switch v-model="row.required" :disabled="readonly" />
       </span>
 
       <span class="col-center">
         <el-switch
           v-model="row.sheetColumn"
-          :disabled="row.type === 'metric_table' || general || isInherited(row)"
+          :disabled="readonly || row.type === 'metric_table' || general || isInherited(row)"
         />
       </span>
 
       <span class="col-center">
-        <el-button link type="primary" :disabled="index === 0" @click="moveField(index, -1)">
+        <el-button
+          link
+          type="primary"
+          :disabled="readonly || index === 0"
+          @click="moveField(index, -1)"
+        >
           ↑
         </el-button>
         <el-button
           link
           type="primary"
-          :disabled="index === rows.length - 1"
+          :disabled="readonly || index === rows.length - 1"
           @click="moveField(index, 1)"
         >
           ↓
         </el-button>
-        <el-button link type="danger" :disabled="isInherited(row)" @click="removeField(index)">
+        <el-button
+          link
+          type="danger"
+          :disabled="readonly || isInherited(row)"
+          @click="removeField(index)"
+        >
           删除
         </el-button>
       </span>
     </div>
 
-    <p v-if="!rows.length" class="field-editor-empty">还没有字段，点下面按钮加一个。</p>
+    <p v-if="!rows.length" class="field-editor-empty">
+      {{ readonly ? '暂无通用字段。' : '还没有字段，点下面按钮加一个。' }}
+    </p>
 
-    <el-button style="margin-top: 8px" @click="addField">
+    <el-button v-if="!readonly" style="margin-top: 8px" @click="addField">
       {{ general ? '+ 添加通用字段' : '+ 添加部门字段' }}
     </el-button>
   </div>
@@ -92,14 +118,24 @@ import { ref } from 'vue'
 import { FIELD_TYPE_OPTIONS } from '@/api/weeklyReportSettings'
 import type { EditableField } from './weeklyReportFields'
 
-const props = defineProps<{
-  /** 直接改父组件里的数组元素（整表覆盖保存，不需要 emit）。 */
-  rows: EditableField[]
-  /** 通用模板编辑器：字段都是通用字段，没有「表格列」概念。 */
-  general: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    /** 直接改父组件里的数组元素（整表覆盖保存，不需要 emit）。 */
+    rows: EditableField[]
+    /** 通用模板编辑器：字段都是通用字段，没有「表格列」概念。 */
+    general: boolean
+    /** 部门负责人只能看通用字段，不能改（由 HR 统一配置）。 */
+    readonly?: boolean
+  }>(),
+  { readonly: false },
+)
 
 const dragIndex = ref<number | null>(null)
+
+function startDrag(index: number) {
+  if (props.readonly) return
+  dragIndex.value = index
+}
 
 /** 部门模板里继承来的通用字段：标题/必填/顺序可改，类型与删除不可改。 */
 function isInherited(row: EditableField): boolean {
@@ -107,6 +143,7 @@ function isInherited(row: EditableField): boolean {
 }
 
 function addField() {
+  if (props.readonly) return
   props.rows.push({
     title: '',
     placeholder: '',
@@ -119,11 +156,12 @@ function addField() {
 }
 
 function removeField(index: number) {
-  if (isInherited(props.rows[index]!)) return
+  if (props.readonly || isInherited(props.rows[index]!)) return
   props.rows.splice(index, 1)
 }
 
 function moveField(index: number, delta: number) {
+  if (props.readonly) return
   const target = index + delta
   if (target < 0 || target >= props.rows.length) return
   const [row] = props.rows.splice(index, 1)
@@ -131,6 +169,7 @@ function moveField(index: number, delta: number) {
 }
 
 function dropAt(index: number) {
+  if (props.readonly) return
   const from = dragIndex.value
   dragIndex.value = null
   if (from === null || from === index) return
@@ -176,6 +215,15 @@ function dropAt(index: number) {
 
 .field-editor-empty {
   margin: 12px 0 0;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+.field-editor-readonly {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
   color: var(--el-text-color-secondary);
   font-size: 13px;
 }

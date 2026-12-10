@@ -7,7 +7,27 @@
  * ⚠️ **路径不带 `/v1`** —— vite 代理会重写（见 `vite.config.ts`）。
  */
 import { http } from './http'
-import type { WeeklyReportDeptConfig } from './weeklyReportSettings'
+import type {
+  SaveDeptConfigPayload,
+  SaveFieldPayload,
+  WeeklyReportDeptConfig,
+  WeeklyReportDeptSummary,
+  WeeklyReportGeneralConfig,
+} from './weeklyReportSettings'
+
+/** 模板类型：主管周报 / 员工周报（后端 query 参数 `reportType`）。 */
+export type WeeklyReportTemplateType = 'department' | 'employee'
+
+/** 员工周报提醒配置；星期 1=周一 … 7=周日，时间 `HH:mm`。 */
+export interface WeeklyReportReminderConfig {
+  enabled: boolean
+  firstWeekday: number
+  firstTime: string
+  secondEnabled: boolean
+  secondWeekday: number
+  secondTime: string
+  hrDigestEnabled: boolean
+}
 
 /** 文字版内容：`{字段 key: 文本 或 选项数组}`；字段来自 `config.fields`。 */
 export type WeeklyReportTextContent = Record<string, string | string[]>
@@ -125,6 +145,9 @@ export interface WeeklyReportOverviewResponse {
   departments: WeeklyReportOverviewDepartment[]
 }
 
+type DeptConfigResponse = { item: WeeklyReportDeptConfig }
+type GeneralConfigResponse = { item: WeeklyReportGeneralConfig }
+
 export const weeklyReportApi = {
   /** 主管端首屏：本部门配置 + 本期已有周报。 */
   getMy: (weekKey?: string) =>
@@ -155,5 +178,84 @@ export const weeklyReportApi = {
     http.get<WeeklyReportOverviewResponse, WeeklyReportOverviewResponse>(
       '/weekly-reports/overview',
       { params: weekKey ? { weekKey } : undefined },
+    ),
+
+  /** 后台左侧部门列表；HR 可按主管 / 员工模板类型分别查看。 */
+  getDepartments: (reportType: WeeklyReportTemplateType = 'department') =>
+    http.get<{ items: WeeklyReportDeptSummary[] }, { items: WeeklyReportDeptSummary[] }>(
+      '/weekly-report-settings/departments',
+      { params: { reportType } },
+    ),
+
+  /** 某部门的草稿配置；部门负责人只能读自己部门。 */
+  getDepartmentConfig: (
+    departmentId: string,
+    reportType: WeeklyReportTemplateType = 'department',
+  ) =>
+    http.get<DeptConfigResponse, DeptConfigResponse>(
+      `/weekly-report-settings/departments/${encodeURIComponent(departmentId)}`,
+      { params: { reportType } },
+    ),
+
+  /** 整部门覆盖保存草稿（发布后才生效）。 */
+  saveDepartmentConfig: (
+    departmentId: string,
+    payload: SaveDeptConfigPayload,
+    reportType: WeeklyReportTemplateType = 'department',
+  ) =>
+    http.put<DeptConfigResponse, DeptConfigResponse>(
+      `/weekly-report-settings/departments/${encodeURIComponent(departmentId)}`,
+      payload,
+      { params: { reportType } },
+    ),
+
+  /** 发布部门草稿；HR 可发主管 / 员工两类，负责人只发员工类型。 */
+  publishDepartment: (
+    departmentId: string,
+    reportType: WeeklyReportTemplateType = 'department',
+  ) =>
+    http.post<DeptConfigResponse, DeptConfigResponse>(
+      `/weekly-report-settings/departments/${encodeURIComponent(departmentId)}/publish`,
+      {},
+      { params: { reportType } },
+    ),
+
+  /** 通用字段模板（全局一份）。 */
+  getGeneralConfig: (reportType: WeeklyReportTemplateType = 'department') =>
+    http.get<GeneralConfigResponse, GeneralConfigResponse>(
+      '/weekly-report-settings/general',
+      { params: { reportType } },
+    ),
+
+  /** 保存通用字段草稿（不生效，要再调 publishGeneralConfig）。 */
+  saveGeneralConfig: (
+    fields: SaveFieldPayload[],
+    reportType: WeeklyReportTemplateType = 'department',
+  ) =>
+    http.put<GeneralConfigResponse, GeneralConfigResponse>(
+      '/weekly-report-settings/general',
+      { fields },
+      { params: { reportType } },
+    ),
+
+  /** 发布通用字段；所有部门下一屏都会带上这次改动。 */
+  publishGeneralConfig: (reportType: WeeklyReportTemplateType = 'department') =>
+    http.post<GeneralConfigResponse, GeneralConfigResponse>(
+      '/weekly-report-settings/general/publish',
+      {},
+      { params: { reportType } },
+    ),
+
+  /** 员工周报提醒配置（仅 HR / 系统管理员）。 */
+  getReminderConfig: () =>
+    http.get<WeeklyReportReminderConfig, WeeklyReportReminderConfig>(
+      '/weekly-report-reminder/config',
+    ),
+
+  /** 保存员工周报提醒配置。 */
+  updateReminderConfig: (payload: WeeklyReportReminderConfig) =>
+    http.put<WeeklyReportReminderConfig, WeeklyReportReminderConfig>(
+      '/weekly-report-reminder/config',
+      payload,
     ),
 }
