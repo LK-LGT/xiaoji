@@ -1972,7 +1972,7 @@ def _handle_weekly_report_chat(
                     department_name=department.name,
                     status_text=status_text,
                     department_id=department.id,
-                    report_type="employee",
+                    report_type=weekly.REPORT_TYPE_EMPLOYEE,
                 ),
             )
             return {"code": 0, "message": "已发送员工周报卡片"}
@@ -2064,7 +2064,10 @@ async def _handle_weekly_report_action(
     week_key = str(value.get("week_key") or "").strip()
     week_key = week_key or weekly.current_week_key()
     department_id = str(value.get("department_id") or "").strip() or None
-    report_type = str(value.get("report_type") or "").strip() or "department"
+    report_type = (
+        str(value.get("report_type") or "").strip()
+        or weekly.REPORT_TYPE_DEPARTMENT
+    )
 
     try:
         # ★ 提醒卡「在飞书里填」→ 按**点击者角色**打开对应入口。
@@ -2078,7 +2081,7 @@ async def _handle_weekly_report_action(
                         departments=[
                             {"id": d.id, "name": d.name} for d in departments
                         ],
-                        report_type="department",
+                        report_type=weekly.REPORT_TYPE_DEPARTMENT,
                     )
                 else:
                     department = departments[0]
@@ -2093,7 +2096,7 @@ async def _handle_weekly_report_action(
                             weekly.REPORT_TYPE_DEPARTMENT,
                         ),
                         department_id=department.id,
-                        report_type="department",
+                        report_type=weekly.REPORT_TYPE_DEPARTMENT,
                     )
             elif weekly.is_employee_reporter(db, employee):
                 department = weekly.employee_department(db, employee)
@@ -2108,7 +2111,7 @@ async def _handle_weekly_report_action(
                         weekly.REPORT_TYPE_EMPLOYEE,
                     ),
                     department_id=department.id,
-                    report_type="employee",
+                    report_type=weekly.REPORT_TYPE_EMPLOYEE,
                 )
             else:
                 card = feishu_card.build_error_card(
@@ -2119,7 +2122,7 @@ async def _handle_weekly_report_action(
             feishu_bot.send_card(client, receive_id=open_id, card=card)
             return {"code": 0, "message": "已发送周报卡片"}
 
-        if report_type == "employee":
+        if report_type == weekly.REPORT_TYPE_EMPLOYEE:
             # ⚠️ 部门一律取**点击者自己的部门**，卡片上的 department_id 不可信
             department = weekly.employee_department(db, employee)
             if action_name == feishu_card.ACTION_WEEKLY_REPORT_TEXT_FORM:
@@ -2129,7 +2132,7 @@ async def _handle_weekly_report_action(
                     department_name=department.name,
                     fields=weekly.text_fields(config),
                     department_id=department.id,
-                    report_type="employee",
+                    report_type=weekly.REPORT_TYPE_EMPLOYEE,
                 )
             elif action_name == feishu_card.ACTION_WEEKLY_REPORT_TEXT_SUBMIT:
                 report = weekly.submit_employee_text_report(
@@ -2151,7 +2154,7 @@ async def _handle_weekly_report_action(
                     department_name=department.name,
                     config=config,
                     department_id=department.id,
-                    report_type="employee",
+                    report_type=weekly.REPORT_TYPE_EMPLOYEE,
                 )
             elif action_name == feishu_card.ACTION_WEEKLY_REPORT_SHEET_FORM_SUBMIT:
                 report = weekly.submit_employee_table_form(
@@ -2178,7 +2181,7 @@ async def _handle_weekly_report_action(
                     department_name=department.name,
                     sheet_url=str(info.get("url") or ""),
                     department_id=department.id,
-                    report_type="employee",
+                    report_type=weekly.REPORT_TYPE_EMPLOYEE,
                 )
             elif action_name == feishu_card.ACTION_WEEKLY_REPORT_SHEET_DONE:
                 report = weekly.submit_employee_sheet_report(
@@ -2441,8 +2444,9 @@ async def _handle_card_action(
     #    它没有 ``session_id``（不属于填表会话）；走下面的会话校验
     #    会被当成「参数不完整」直接丢掉。
     #
-    # ⚠️ **归属校验换成「点击者是不是这个部门的负责人」**
-    #    —— 卡片可以转发，必须用点击者自己的身份重新判定。
+    # ⚠️ **归属校验按点击者身份判定（主管 / 普通员工两条流程）**
+    #    —— 卡片可以转发；主管校验部门负责人，员工校验员工周报资格，
+    #    卡片里的 department_id / employee_id 一律不可信。
     if action_name in (
         feishu_card.ACTION_WEEKLY_REPORT_PICK_DEPT,
         feishu_card.ACTION_WEEKLY_REPORT_TEXT_FORM,

@@ -356,6 +356,10 @@ def create_employee_sheet_report(
     spreadsheet_token = str(created.get("spreadsheet_token") or "")
     url = str(created.get("url") or "")
     if not spreadsheet_token:
+        logger.warning(
+            "飞书员工周报生成表格失败 week=%s error=missing_spreadsheet_token",
+            week_key,
+        )
         raise WeeklyReportFeishuError("生成飞书表格失败，请稍后重试或改用文字汇报。")
 
     sheet_id = _first_sheet_id(sheets, spreadsheet_token)
@@ -433,9 +437,8 @@ def submit_employee_sheet_report(
         )
     except Exception as exc:  # noqa: BLE001 - 飞书错误码五花八门，统一转用户话术
         logger.warning(
-            "飞书员工周报读表失败 report_id=%s token=%s error=%s",
-            report.id,
-            report.sheet_token,
+            "飞书员工周报读表失败 week=%s error=%s",
+            week_key,
             type(exc).__name__,
         )
         raise WeeklyReportFeishuError(
@@ -832,9 +835,8 @@ def submit_sheet_report(
         )
     except Exception as exc:  # noqa: BLE001 - 飞书错误码五花八门，统一转用户话术
         logger.warning(
-            "飞书周报读表失败 report_id=%s token=%s error=%s",
-            report.id,
-            report.sheet_token,
+            "飞书周报读表失败 week=%s error=%s",
+            week_key,
             type(exc).__name__,
         )
         raise WeeklyReportFeishuError(

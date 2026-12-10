@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime
 
 import pytest
@@ -787,3 +788,82 @@ def test_employee_sheet_title_includes_name_and_week(org):
     assert report.status == weekly_report_store.STATUS_DRAFT
     assert report.sheet_token == "sht_employee"
     assert isinstance(report.created_at, datetime)
+
+
+# ===========================================================================
+# 6. 日志脱敏（sheet 创建 / 读取失败）
+# ===========================================================================
+
+
+class _NoTokenSheets(FakeSheets):
+    """飞书建表成功却没回 spreadsheet_token。"""
+
+    def create_spreadsheet(self, title: str, *, folder_token: str | None = None) -> dict:
+        self.created.append(title)
+        return {"url": "https://example.feishu.cn/sheets/sht_should_not_leak"}
+
+
+class _BrokenReadSheets(FakeSheets):
+    def read_values(self, spreadsheet_token: str, range_: str) -> list[list[str]]:
+        raise RuntimeError("read boom")
+
+
+def test_sheet_create_failure_logs_week_and_error_without_pii(org, caplog):
+    employee = org.get(Employee, "E_STAFF")
+    sheets = _NoTokenSheets()
+
+    with caplog.at_level(
+        logging.WARNING, logger="backend.app.services.feishu_weekly_report"
+    ):
+        with pytest.raises(weekly.WeeklyReportFeishuError):
+            weekly.create_employee_sheet_report(
+                org,
+                employee=employee,
+                week_key="2026-W50",
+                sheets=sheets,
+            )
+
+    text = caplog.text
+    assert "week=2026-W50" in text
+    assert "error=missing_spreadsheet_token" in text
+    assert "sht_should_not_leak" not in text
+    assert "直播专员" not in text
+    assert "ou_staff" not in text
+    assert "本周完成了直播复盘" not in text
+
+
+def test_sheet_read_failure_logs_week_and_error_without_token_or_pii(org, caplog):
+    employee = org.get(Employee, "E_STAFF")
+    weekly.create_employee_sheet_report(
+        org,
+        employee=employee,
+        week_key="2026-W50",
+        sheets=FakeSheets(),
+    )
+    # 换成可识别的哨兵 token，确保日志里绝不会出现它
+    report = weekly_report_store.find_report(
+        org, "D_ZHIBO", "2026-W50", "E_STAFF", report_type=REPORT_TYPE_EMPLOYEE
+    )
+    assert report is not None
+    report.sheet_token = "sht_secret_test_token"
+    org.commit()
+
+    with caplog.at_level(
+        logging.WARNING, logger="backend.app.services.feishu_weekly_report"
+    ):
+        with pytest.raises(weekly.WeeklyReportFeishuError):
+            weekly.submit_employee_sheet_report(
+                org,
+                employee=employee,
+                week_key="2026-W50",
+                form_value={},
+                sheets=_BrokenReadSheets(),
+            )
+
+    text = caplog.text
+    assert "week=2026-W50" in text
+    assert "error=RuntimeError" in text
+    assert "sht_secret_test_token" not in text
+    assert "直播专员" not in text
+    assert "ou_staff" not in text
+    assert "本周完成了直播复盘" not in text
