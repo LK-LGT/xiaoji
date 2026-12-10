@@ -118,6 +118,15 @@
 
     <el-dialog v-model="detailVisible" title="周报详情" width="900px">
       <div v-loading="detailLoading">
+        <el-alert
+          v-if="detailError"
+          type="error"
+          :closable="false"
+          show-icon
+          title="周报详情加载失败"
+          :description="detailError"
+          style="margin-bottom: 16px"
+        />
         <template v-if="detail">
           <div class="detail-meta">
             <strong>{{ detail.reporterName }}</strong>
@@ -168,7 +177,7 @@
             description="这份周报没有可展示的内容"
           />
         </template>
-        <el-empty v-else-if="!detailLoading" description="暂无内容" />
+        <el-empty v-else-if="!detailLoading && !detailError" description="暂无内容" />
       </div>
     </el-dialog>
   </section>
@@ -234,6 +243,8 @@ async function load() {
 
 const detailVisible = ref(false)
 const detailLoading = ref(false)
+// 详情失败只影响弹层：绝不能写页面级 loadError，否则一张报告 403 会把整张汇总表隐藏。
+const detailError = ref('')
 const detail = ref<WeeklyReportDetail | null>(null)
 
 const detailFields = computed<WeeklyReportField[]>(() => detail.value?.templateSnapshot ?? [])
@@ -247,13 +258,13 @@ function detailText(key: string): string {
 async function openReport(reportId: string, reporterName?: string) {
   detailVisible.value = true
   detailLoading.value = true
+  detailError.value = ''
   detail.value = null
   try {
     const res = await weeklyReportApi.getReport(reportId)
     detail.value = reporterName ? { ...res.item, reporterName } : res.item
   } catch (error) {
-    loadError.value = error instanceof Error ? error.message : '周报详情加载失败'
-    detailVisible.value = false
+    detailError.value = error instanceof Error ? error.message : '周报详情加载失败'
   } finally {
     detailLoading.value = false
   }

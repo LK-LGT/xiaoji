@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url'
 
 import {
   availableWorkspaces,
+  resolveActiveWorkspace,
   visibleWorkspaceItems,
+  workspaceForPath,
 } from '../src/navigation/workspaces.ts'
 
 /**
@@ -157,6 +159,70 @@ test('overview renders leader and employee columns', () => {
   assert.match(view, /loadError/)
   // 报告链接走详情
   assert.match(view, /getReport/)
+
+  // 展开区必须真的渲染 pendingEmployees，而不是只把字段名留在类型里
+  const expandBlock = view.slice(
+    view.indexOf('type="expand"'),
+    view.indexOf('</el-table-column>', view.indexOf('type="expand"')),
+  )
+  assert.ok(expandBlock.length > 0, '页面必须有展开列')
+  assert.match(expandBlock, /pendingEmployees/, '未交名单必须在展开区渲染')
+  assert.match(expandBlock, /pending\b/, '展开区必须展示未交人数')
+
+  // 后端 reports 含草稿 ⇒ 已交列表必须按 SUBMITTED 过滤
+  assert.match(
+    view,
+    /function submittedReports[\s\S]*?status === 'SUBMITTED'/,
+    'submittedReports 必须只保留 status === SUBMITTED 的报告',
+  )
+})
+
+// ─────────────────────────────────────────────────────────────
+// 4b. 详情加载失败不能影响整页汇总
+// ─────────────────────────────────────────────────────────────
+
+test('detail load failure does not wipe the overview table', () => {
+  const view = readFileSync(viewPath, 'utf8')
+  const start = view.indexOf('async function openReport')
+  assert.notEqual(start, -1, '页面必须有 openReport')
+  const end = view.indexOf('\nonMounted', start)
+  assert.notEqual(end, -1, 'openReport 之后应有 onMounted')
+  const openReportBlock = view.slice(start, end)
+
+  assert.match(openReportBlock, /detailError/, '详情失败必须写独立的 detailError')
+  assert.doesNotMatch(
+    openReportBlock,
+    /loadError/,
+    '详情失败不能写页面级 loadError，否则一张报告 403 会把整张汇总表隐藏',
+  )
+  assert.match(view, /v-if="detailError"/, '详情弹层必须渲染 detailError 提示')
+})
+
+// ─────────────────────────────────────────────────────────────
+// 4c. 共享路径的工作区归属
+// ─────────────────────────────────────────────────────────────
+
+test('weekly-report-summary resolves to the authorized workspace', () => {
+  assert.ok(
+    workspaceForPath(ROUTE_PATH),
+    'workspaceForPath 必须能识别 /weekly-report-summary（刷新/深链不落到第一个工作区）',
+  )
+
+  const leaderPermissions = ['leader:workbench:view', PERMISSION]
+  const leader = resolveActiveWorkspace(
+    ROUTE_PATH,
+    [],
+    availableWorkspaces(leaderPermissions),
+  )
+  assert.equal(leader?.id, 'leader', '主管打开汇总页必须留在直属领导端')
+
+  const systemPermissions = ['system:dashboard:view', PERMISSION]
+  const system = resolveActiveWorkspace(
+    ROUTE_PATH,
+    [],
+    availableWorkspaces(systemPermissions),
+  )
+  assert.equal(system?.id, 'system', 'HR / 管理员打开汇总页必须留在系统管理端')
 })
 
 // ─────────────────────────────────────────────────────────────

@@ -38,7 +38,8 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
     title: '系统管理端',
     homePath: '/system/dashboard',
     permission: 'system:dashboard:view',
-    matches: ['/system', '/dashboard'],
+    // `/weekly-report-summary` 是 HR / 主管共享页，同时挂在这两个工作区下
+    matches: ['/system', '/dashboard', '/weekly-report-summary'],
     items: [
       { label: '管理工作台', path: '/system/dashboard', icon: '▦', permission: 'system:dashboard:view' },
       { label: '考核方案管理', path: '/system/performance-schemes', icon: '', permission: 'performance:schemes:manage' },
@@ -115,7 +116,8 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
     title: '直属领导端',
     homePath: '/leader/workbench',
     permission: 'leader:workbench:view',
-    matches: ['/leader'],
+    // `/weekly-report-summary` 与系统管理端共享（HR 与主管同一页面）
+    matches: ['/leader', '/weekly-report-summary'],
     items: [
       { label: '工作台', path: '/leader/workbench', icon: '▦', permission: 'leader:workbench:view' },
       { label: '我的月计划', path: '/leader/my-month-plans', icon: '□', permission: 'leader:workbench:view' },
@@ -306,7 +308,20 @@ export function resolveActiveWorkspace(
   }
 
   // ② 普通路径 ⇒ 按前缀归属
+  //
+  // ⚠️ **共享路径**（2026-12-10，`/weekly-report-summary`）
+  // 同一路径同时挂在「直属领导端」和「系统管理端」下 ⇒ 纯前缀匹配按声明
+  // 顺序只会返回 system（且主管可能根本没有 system 权限）。因此：前缀命中
+  // 的工作区若**不在当前用户有权限的列表里**，再看哪个有权限的工作区
+  // **直接包含这个菜单项**，找到谁就归谁（主管 → leader，HR/管理员 → system）。
   const matched = workspaceForPath(path)
+  if (matched && fallbackWorkspaces.some((workspace) => workspace.id === matched.id)) {
+    return matched
+  }
+  const owned = fallbackWorkspaces.find((workspace) =>
+    workspace.items.some((item) => item.path === path),
+  )
+  if (owned) return owned
   if (matched) return matched
 
   // ③ 都不匹配 ⇒ 回落
