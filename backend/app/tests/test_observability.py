@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,8 +24,12 @@ from backend.app.core import observability
 from backend.app.core.config import settings
 from backend.app.core.db import get_db
 from backend.app.domain.models import Base, Department, Employee, SystemAdmin
+
+# 导入即向 Base.metadata 注册 weekly_report* 表，供 app_client 建表使用。
+from backend.app.domain.weekly_report_models import REPORT_TYPE_EMPLOYEE
 from backend.app.main import app
 from backend.app.routes.auth import _generate_token
+from backend.app.services.weekly_report_config import publish_dept_config
 
 OBS_LOGGER = "backend.app.core.observability"
 
@@ -545,3 +550,105 @@ def test_httpx_info_request_log_with_token_is_suppressed(caplog):
     )
 
     assert secret not in caplog.text
+
+
+# ─────────────────────────────────────────────────────────────
+# 8. 员工周报：提醒任务的 run_id 与员工提交的 request_id
+# ─────────────────────────────────────────────────────────────
+
+
+def test_weekly_reminder_job_logs_share_run_id(monkeypatch, caplog):
+    """提醒后台任务：job 日志与轮次内业务日志共享同一个 run_id。"""
+    from backend.app.services import weekly_report_reminder_scheduler as scheduler
+
+    def _fake_due(config, current):
+        logging.getLogger("backend.app.tests.reminder").info("reminder body log")
+        return None
+
+    # get_or_create_config 仍走真实实现（需要 weekly_report* 表），
+    # 只把「是否到点」换成会写日志的假实现，验证 run_id 贯穿。
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(scheduler, "get_sessionmaker", lambda: session_factory)
+    monkeypatch.setattr(scheduler, "due_reminder", _fake_due)
+    caplog.set_level(logging.INFO)
+
+    try:
+        assert (
+            scheduler.run_weekly_reminder(now=datetime(2026, 12, 11, 16, 0)) is None
+        )
+    finally:
+        engine.dispose()
+
+    obs_records = [r for r in caplog.records if r.name == OBS_LOGGER]
+    start = next(r for r in obs_records if "job_start" in r.getMessage())
+    done = next(r for r in obs_records if "job_done" in r.getMessage())
+    assert "job=weekly-report-reminder" in start.getMessage()
+
+    run_id = start.run_id
+    assert run_id.startswith("weekly-report-reminder-")
+    assert done.run_id == run_id
+
+    body = next(r for r in caplog.records if r.getMessage() == "reminder body log")
+    assert body.run_id == run_id
+
+
+def test_employee_submit_log_has_request_id_and_no_content(app_client, caplog):
+    """员工提交：入口日志带 request_id，且不出现正文/token/open_id。"""
+    client, session = app_client
+    department = Department(id="D_OBS", name="观测部", active=True)
+    session.add(department)
+    employee = session.get(Employee, "E_OBS")
+    employee.department_id = department.id
+    employee.feishu_open_id = "ou_TEST_ONLY_OPENID_DO_NOT_LOG"
+    session.commit()
+    publish_dept_config(
+        session,
+        department,
+        publisher_id=None,
+        report_type=REPORT_TYPE_EMPLOYEE,
+    )
+    session.commit()
+
+    caplog.set_level(logging.INFO)
+    token = _generate_token("E_OBS", "e_obs", 1)[0]
+    resp = client.put(
+        "/v1/employee/weekly-reports/my",
+        json={
+            "weekKey": "2026-W50",
+            "formType": "text",
+            "textContent": {
+                "done": "OBS_REPORT_BODY_DONE_DO_NOT_LOG",
+                "next": "OBS_REPORT_BODY_NEXT_DO_NOT_LOG",
+            },
+            "metrics": [],
+            "items": [],
+            "submit": True,
+        },
+        headers={
+            "Authorization": f"Bearer {token}",
+            "X-Request-Id": "req-obs-submit",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+
+    line = next(
+        m
+        for m in _obs_messages(caplog)
+        if m.startswith("request ")
+        and "path=/v1/employee/weekly-reports/my" in m
+    )
+    assert "request_id=req-obs-submit" in line
+    assert "method=PUT" in line
+    assert "status=200" in line
+    assert "user=E_OBS" in line
+
+    assert token not in caplog.text
+    assert "ou_TEST_ONLY_OPENID_DO_NOT_LOG" not in caplog.text
+    assert "OBS_REPORT_BODY_DONE_DO_NOT_LOG" not in caplog.text
+    assert "OBS_REPORT_BODY_NEXT_DO_NOT_LOG" not in caplog.text
