@@ -158,6 +158,27 @@ def _backfill_report_type() -> None:
         )
 
 
+def _reset_general_config_sequence() -> None:
+    """PG：0054 用显式 ``id=1`` 种下通用模板行，serial 序列不推进。
+
+    之后员工行懒创建（不传 id）时 ``nextval`` 仍返回 1，会撞上既有主键。
+    这里把序列对齐到 ``MAX(id)``：有行时 ``is_called=true``（下一个 =
+    MAX+1），空表时 ``is_called=false``（下一个 = 1）。SQLite 的 rowid
+    自动取 ``max+1``，不执行本语句。
+    """
+    if _is_sqlite():
+        return
+    op.execute(
+        sa.text(
+            "SELECT setval("
+            "pg_get_serial_sequence('weekly_report_general_config', 'id'), "
+            "COALESCE((SELECT MAX(id) FROM weekly_report_general_config), 1), "
+            "(SELECT MAX(id) FROM weekly_report_general_config) IS NOT NULL"
+            ")"
+        )
+    )
+
+
 def upgrade() -> None:
     # ── 1) weekly_report：加列 + 周期唯一键补 report_type + 类型索引 ──
     with _alter("weekly_report") as table:
@@ -205,6 +226,7 @@ def upgrade() -> None:
 
     # ── 5) 存量回填兜底（新列本身有 server_default，理论上不会有 NULL）──
     _backfill_report_type()
+    _reset_general_config_sequence()
 
     # ── 6) 提醒配置（单行）+ 提醒日志（唯一键去重）──
     op.create_table(

@@ -257,6 +257,19 @@ def test_pg_upgrade_head_and_downgrade(pg_database: URL) -> None:
                 )
             ).scalar_one()
             assert metric_id is not None
+
+            # 通用模板同一护栏：0054 用显式 id=1 种下行，PG 的 serial 序列
+            # 不会因此推进；0055 必须在 PG 上 setval，否则员工行懒插入
+            # （不传 id）会撞上 id=1 主键冲突。
+            general_id = conn.execute(
+                sa.text(
+                    "INSERT INTO weekly_report_general_config "
+                    "(report_type, fields, updated_at) "
+                    "VALUES ('employee', CAST('[]' AS JSON), now()) "
+                    "RETURNING id"
+                )
+            ).scalar_one()
+            assert general_id > 1
             conn.commit()
     finally:
         engine.dispose()
