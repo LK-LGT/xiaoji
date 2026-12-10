@@ -1,5 +1,9 @@
 FROM node:22-bookworm-slim AS build
 
+# 子路径部署（如 /perf/）时传入；不传则按根路径构建。
+ARG VITE_BASE_PATH=
+ENV VITE_BASE_PATH=${VITE_BASE_PATH}
+
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
