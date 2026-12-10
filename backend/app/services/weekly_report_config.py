@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 
 from ..domain.models import Department, Employee
 from ..domain.weekly_report_models import (
+    REPORT_TYPE_DEPARTMENT,
     WeeklyReportConfigVersion,
     WeeklyReportDeptConfig,
     WeeklyReportGeneralConfig,
@@ -266,54 +267,83 @@ def merge_fields(general: Iterable[dict], department: Iterable[dict]) -> list[di
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def get_or_create_general_config(db: Session) -> WeeklyReportGeneralConfig:
-    row = db.get(WeeklyReportGeneralConfig, 1)
+def get_or_create_general_config(
+    db: Session, *, report_type: str = REPORT_TYPE_DEPARTMENT
+) -> WeeklyReportGeneralConfig:
+    """按 ``report_type`` 取通用模板行；员工模板首次访问时懒创建。
+
+    ⚠️ 2026-12-10 起不再假设 id=1：主管周报、员工周报各有一行，
+    自增 id 顺序取决于谁先被访问。
+    """
+    row = db.scalars(
+        select(WeeklyReportGeneralConfig).where(
+            WeeklyReportGeneralConfig.report_type == report_type
+        )
+    ).first()
     if row is None:
-        row = WeeklyReportGeneralConfig(id=1, fields=default_text_sections())
+        row = WeeklyReportGeneralConfig(
+            report_type=report_type, fields=default_text_sections()
+        )
         db.add(row)
         db.flush()
     return row
 
 
-def general_draft_fields(db: Session) -> list[dict]:
-    row = db.get(WeeklyReportGeneralConfig, 1)
+def general_draft_fields(
+    db: Session, *, report_type: str = REPORT_TYPE_DEPARTMENT
+) -> list[dict]:
+    row = db.scalars(
+        select(WeeklyReportGeneralConfig).where(
+            WeeklyReportGeneralConfig.report_type == report_type
+        )
+    ).first()
     raw = row.fields if row is not None else None
     return normalize_fields(raw)
 
 
-def replace_general_fields(db: Session, fields: object) -> WeeklyReportGeneralConfig:
+def replace_general_fields(
+    db: Session, fields: object, *, report_type: str = REPORT_TYPE_DEPARTMENT
+) -> WeeklyReportGeneralConfig:
     """保存通用字段**草稿**（要 ``publish_general_fields`` 才下发）。"""
-    row = get_or_create_general_config(db)
+    row = get_or_create_general_config(db, report_type=report_type)
     row.fields = normalize_fields(fields)
     db.flush()
     return row
 
 
-def latest_general_version(db: Session) -> WeeklyReportGeneralVersion | None:
+def latest_general_version(
+    db: Session, *, report_type: str = REPORT_TYPE_DEPARTMENT
+) -> WeeklyReportGeneralVersion | None:
     return db.scalars(
-        select(WeeklyReportGeneralVersion).order_by(
-            WeeklyReportGeneralVersion.version.desc()
-        )
+        select(WeeklyReportGeneralVersion)
+        .where(WeeklyReportGeneralVersion.report_type == report_type)
+        .order_by(WeeklyReportGeneralVersion.version.desc())
     ).first()
 
 
-def published_general_fields(db: Session) -> list[dict]:
-    """主管端读的通用字段（最新发布快照；没发布过回落到内置四段）。"""
-    row = latest_general_version(db)
+def published_general_fields(
+    db: Session, *, report_type: str = REPORT_TYPE_DEPARTMENT
+) -> list[dict]:
+    """主管/员工端读的通用字段（最新发布快照；没发布过回落到内置四段）。"""
+    row = latest_general_version(db, report_type=report_type)
     payload = dict(row.payload) if row is not None and row.payload else {}
     fields = payload.get("fields")
     return normalize_fields(fields)
 
 
 def publish_general_fields(
-    db: Session, publisher_id: str | None
+    db: Session,
+    publisher_id: str | None,
+    *,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
 ) -> WeeklyReportGeneralVersion:
     """把通用字段草稿发布成新版本（内容没变不新增版本）。"""
-    payload = {"fields": general_draft_fields(db)}
-    latest = latest_general_version(db)
+    payload = {"fields": general_draft_fields(db, report_type=report_type)}
+    latest = latest_general_version(db, report_type=report_type)
     if latest is not None and latest.payload == payload:
         return latest
     row = WeeklyReportGeneralVersion(
+        report_type=report_type,
         version=(latest.version + 1) if latest else 1,
         payload=payload,
         published_by=publisher_id,
@@ -324,10 +354,12 @@ def publish_general_fields(
     return row
 
 
-def serialize_general_config(db: Session) -> dict:
+def serialize_general_config(
+    db: Session, *, report_type: str = REPORT_TYPE_DEPARTMENT
+) -> dict:
     """后台「通用模板」编辑区用。"""
-    draft = general_draft_fields(db)
-    latest = latest_general_version(db)
+    draft = general_draft_fields(db, report_type=report_type)
+    latest = latest_general_version(db, report_type=report_type)
     if latest is None:
         # 没发布过任何版本 ⇒ 后端按内置四段兜底，等价于「v1 已发布」
         fallback = default_text_sections()
@@ -350,20 +382,35 @@ def serialize_general_config(db: Session) -> dict:
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def get_or_create_dept_config(db: Session, department_id: str) -> WeeklyReportDeptConfig:
-    config = db.get(WeeklyReportDeptConfig, department_id)
+def get_or_create_dept_config(
+    db: Session,
+    department_id: str,
+    *,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
+) -> WeeklyReportDeptConfig:
+    # ⚠️ 主键是 (report_type, department_id)，不能再用单值 db.get。
+    config = db.get(WeeklyReportDeptConfig, (report_type, department_id))
     if config is None:
-        config = WeeklyReportDeptConfig(department_id=department_id, extra_columns=[])
+        config = WeeklyReportDeptConfig(
+            report_type=report_type,
+            department_id=department_id,
+            extra_columns=[],
+        )
         db.add(config)
         db.flush()
     return config
 
 
 def list_metrics(
-    db: Session, department_id: str, *, active_only: bool = True
+    db: Session,
+    department_id: str,
+    *,
+    active_only: bool = True,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
 ) -> list[WeeklyReportMetric]:
     stmt = select(WeeklyReportMetric).where(
-        WeeklyReportMetric.department_id == department_id
+        WeeklyReportMetric.report_type == report_type,
+        WeeklyReportMetric.department_id == department_id,
     )
     if active_only:
         stmt = stmt.where(WeeklyReportMetric.active.is_(True))
@@ -371,18 +418,32 @@ def list_metrics(
     return list(db.scalars(stmt).all())
 
 
-def dept_draft_fields(db: Session, department_id: str) -> list[dict]:
+def dept_draft_fields(
+    db: Session,
+    department_id: str,
+    *,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
+) -> list[dict]:
     """本部门**自己那份**字段（含对通用字段的覆盖 + 部门字段），不是合并后的。"""
-    config = db.get(WeeklyReportDeptConfig, department_id)
+    config = db.get(WeeklyReportDeptConfig, (report_type, department_id))
     raw = config.text_sections if config is not None else None
     return normalize_fields(raw, allow_empty=True)
 
 
-def build_draft_payload(db: Session, department: Department) -> dict:
+def build_draft_payload(
+    db: Session,
+    department: Department,
+    *,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
+) -> dict:
     """草稿的「可发布形态」—— 也是发布快照的内容。"""
-    config = db.get(WeeklyReportDeptConfig, department.id)
-    metrics = list_metrics(db, department.id, active_only=False)
-    fields = dept_draft_fields(db, department.id)
+    config = db.get(WeeklyReportDeptConfig, (report_type, department.id))
+    metrics = list_metrics(
+        db, department.id, active_only=False, report_type=report_type
+    )
+    fields = dept_draft_fields(
+        db, department.id, report_type=report_type
+    )
     return {
         "extraColumns": list(config.extra_columns or []) if config else [],
         "enabled": True if config is None else bool(config.enabled),
@@ -412,6 +473,7 @@ def replace_dept_config(
     fields: list[dict] | None = None,
     text_sections: list[dict] | None = None,
     enabled: bool = True,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
 ) -> WeeklyReportDeptConfig:
     """整部门覆盖保存**草稿**（不生效，要 ``publish_dept_config`` 才下发）。
 
@@ -419,7 +481,9 @@ def replace_dept_config(
     - ``metricKey`` 为空 ⇒ 新指标，生成新 key；
     - 配置里没有的旧指标 ⇒ 删除（历史值已快照，不影响）。
     """
-    config = get_or_create_dept_config(db, department.id)
+    config = get_or_create_dept_config(
+        db, department.id, report_type=report_type
+    )
     config.extra_columns = [c.strip() for c in extra_columns if c and c.strip()]
     config.text_sections = normalize_fields(
         fields if fields is not None else text_sections, allow_empty=True
@@ -427,7 +491,10 @@ def replace_dept_config(
     config.enabled = enabled
 
     existing = {
-        m.metric_key: m for m in list_metrics(db, department.id, active_only=False)
+        m.metric_key: m
+        for m in list_metrics(
+            db, department.id, active_only=False, report_type=report_type
+        )
     }
     kept_keys: set[str] = set()
 
@@ -440,6 +507,7 @@ def replace_dept_config(
         if row is None:
             key = key or str(uuid.uuid4())
             row = WeeklyReportMetric(
+                report_type=report_type,
                 department_id=department.id,
                 metric_key=key,
                 name=name,
@@ -466,29 +534,45 @@ def replace_dept_config(
 
 
 def latest_published(
-    db: Session, department_id: str
+    db: Session,
+    department_id: str,
+    *,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
 ) -> WeeklyReportConfigVersion | None:
     return db.scalars(
         select(WeeklyReportConfigVersion)
-        .where(WeeklyReportConfigVersion.department_id == department_id)
+        .where(
+            WeeklyReportConfigVersion.report_type == report_type,
+            WeeklyReportConfigVersion.department_id == department_id,
+        )
         .order_by(WeeklyReportConfigVersion.version.desc())
     ).first()
 
 
-def published_payload(db: Session, department_id: str) -> dict | None:
-    row = latest_published(db, department_id)
+def published_payload(
+    db: Session,
+    department_id: str,
+    *,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
+) -> dict | None:
+    row = latest_published(db, department_id, report_type=report_type)
     return dict(row.payload) if row is not None and row.payload else None
 
 
 def publish_dept_config(
-    db: Session, department: Department, publisher_id: str | None
+    db: Session,
+    department: Department,
+    publisher_id: str | None,
+    *,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
 ) -> WeeklyReportConfigVersion:
     """把当前草稿发布成新版本（内容没变则不新增版本）。"""
-    payload = build_draft_payload(db, department)
-    latest = latest_published(db, department.id)
+    payload = build_draft_payload(db, department, report_type=report_type)
+    latest = latest_published(db, department.id, report_type=report_type)
     if latest is not None and latest.payload == payload:
         return latest
     row = WeeklyReportConfigVersion(
+        report_type=report_type,
         department_id=department.id,
         version=(latest.version + 1) if latest else 1,
         payload=payload,
@@ -529,13 +613,20 @@ def _extra_columns(payload: dict | None, fields: list[dict]) -> list[str]:
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def serialize_dept_config(db: Session, department: Department) -> dict:
+def serialize_dept_config(
+    db: Session,
+    department: Department,
+    *,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
+) -> dict:
     """**后台编辑区**用：草稿内容 + 发布状态。"""
-    draft = build_draft_payload(db, department)
-    latest = latest_published(db, department.id)
-    general = published_general_fields(db)
+    draft = build_draft_payload(db, department, report_type=report_type)
+    latest = latest_published(db, department.id, report_type=report_type)
+    general = published_general_fields(db, report_type=report_type)
     merged = merge_fields(general, draft["fields"])
-    metrics = list_metrics(db, department.id, active_only=False)
+    metrics = list_metrics(
+        db, department.id, active_only=False, report_type=report_type
+    )
     return {
         "departmentId": department.id,
         "departmentName": department.name,
@@ -563,15 +654,20 @@ def serialize_dept_config(db: Session, department: Department) -> dict:
     }
 
 
-def serialize_effective_config(db: Session, department: Department) -> dict:
-    """**主管端 / 汇总**用：只读最新发布快照。
+def serialize_effective_config(
+    db: Session,
+    department: Department,
+    *,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
+) -> dict:
+    """**主管端 / 员工端 / 汇总**用：只读最新发布快照。
 
     字段 = 通用发布快照 ⊕ 部门发布快照；部门没有发布版本时
     ``published=False``，后端拒绝提交（避免拿草稿当正式模板收数据）。
     """
-    latest = latest_published(db, department.id)
+    latest = latest_published(db, department.id, report_type=report_type)
     payload = dict(latest.payload) if latest is not None and latest.payload else None
-    general = published_general_fields(db)
+    general = published_general_fields(db, report_type=report_type)
     fields = merge_fields(general, _payload_fields(payload))
     if payload is None:
         return {
@@ -611,6 +707,13 @@ def serialize_effective_config(db: Session, department: Department) -> dict:
     }
 
 
-def snapshot_for_report(db: Session, department: Department) -> list[dict[str, Any]]:
+def snapshot_for_report(
+    db: Session,
+    department: Department,
+    *,
+    report_type: str = REPORT_TYPE_DEPARTMENT,
+) -> list[dict[str, Any]]:
     """保存周报时写进 ``template_snapshot`` 的字段定义。"""
-    return serialize_effective_config(db, department)["fields"]
+    return serialize_effective_config(
+        db, department, report_type=report_type
+    )["fields"]
