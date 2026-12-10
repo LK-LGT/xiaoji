@@ -511,6 +511,21 @@ except Exception as e:
     import traceback
     traceback.print_exc()
 
+# ★ 周报提醒配置（2026-12-10）：HR/管理员配置提醒时间与补提醒，调度器消费
+try:
+    from .routes import (
+        weekly_report_reminder_settings as weekly_report_reminder_settings_routes,
+    )
+    app.include_router(weekly_report_reminder_settings_routes.router)
+    print("[APP] Weekly report reminder settings router registered successfully")
+except Exception as e:
+    print(
+        "[APP] WARNING: Failed to register weekly report reminder settings "
+        f"router: {e}"
+    )
+    import traceback
+    traceback.print_exc()
+
 try:
     from .routes.v1 import attendance as attendance_routes
     app.include_router(attendance_routes.router)
