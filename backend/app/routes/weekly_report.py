@@ -395,7 +395,9 @@ def weekly_report_summary(
         ).all()
     )
     if not manage:
-        departments = [d for d in departments if d.id == user.department_id]
+        # 主管看的是**自己管辖的部门**（`Department.leader_id`），不是主部门：
+        # 一人可同时负责多个部门，主部门只是人事归属。
+        departments = [d for d in departments if d.leader_id == user.id]
 
     items = []
     for department in departments:
@@ -583,7 +585,7 @@ def get_report(
     db: Session = Depends(get_db),
     user: Employee = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """读一期周报详情。同部门领导可读本部门，HR/管理员可读全部。
+    """读一期周报详情。部门负责人可读本部门，HR/管理员可读全部。
 
     ⚠️ 主管周报与员工周报共用这张表：这里只按 **部门 / 汇报人** 判权，
     不按 ``report_type`` 猜权限 —— 别的部门主管、同部门普通同事即使拿到
@@ -593,7 +595,13 @@ def get_report(
     if report is None:
         raise HTTPException(status_code=404, detail="周报不存在")
     if not has_weekly_report_manage(db, user):
-        allowed = _is_dept_leader(db, user) and report.department_id == user.department_id
-        if not allowed and report.reporter_id != user.id:
+        # 主管可读**自己管辖部门**的报告（可能不止主部门）；汇报人可读自己的。
+        led = db.scalar(
+            select(Department.id).where(
+                Department.id == report.department_id,
+                Department.leader_id == user.id,
+            )
+        )
+        if led is None and report.reporter_id != user.id:
             raise HTTPException(status_code=403, detail="无权查看该周报")
     return {"item": _serialize_report(db, report)}

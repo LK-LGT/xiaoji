@@ -867,3 +867,37 @@ def test_sheet_read_failure_logs_week_and_error_without_token_or_pii(org, caplog
     assert "直播专员" not in text
     assert "ou_staff" not in text
     assert "本周完成了直播复盘" not in text
+
+
+# ===========================================================================
+# 7. 提交入口的资格纵深防御
+# ===========================================================================
+
+
+def test_employee_submit_entries_reject_ineligible_at_entry(org):
+    """资格变更后的旧卡片回调：三个提交入口都在入口处拒绝，不落库。"""
+    leader = org.get(Employee, "E_LEADER")
+    with pytest.raises(weekly.WeeklyReportFeishuError):
+        weekly.submit_employee_text_report(
+            org,
+            employee=leader,
+            week_key="2026-W50",
+            form_value={"done": "越权", "next": "越权"},
+        )
+    with pytest.raises(weekly.WeeklyReportFeishuError):
+        weekly.submit_employee_sheet_report(
+            org,
+            employee=leader,
+            week_key="2026-W50",
+            form_value={},
+            sheets=FakeSheets(),
+        )
+    with pytest.raises(weekly.WeeklyReportFeishuError):
+        weekly.submit_employee_table_form(
+            org,
+            employee=leader,
+            week_key="2026-W50",
+            form_value={},
+        )
+
+    assert org.query(WeeklyReport).count() == 0

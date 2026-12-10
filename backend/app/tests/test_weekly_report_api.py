@@ -597,6 +597,59 @@ def test_report_detail_404(client, db, org):
     assert client.get(f"{PREFIX}/no-such-id").status_code == 404
 
 
+def test_multi_department_leader_scoped_by_led_departments(client, db, org):
+    """一人管多个部门：汇总与详情都按 ``leader_id``，不看主部门。"""
+    from backend.app.domain.weekly_report_models import REPORT_TYPE_DEPARTMENT
+
+    db.add(
+        Employee(
+            id="E_MULTI_LEADER",
+            name="跨部门主管",
+            department_id="D_KEFU",  # 主部门是客服部，但只管直播部
+            employment_status="active",
+            account_status="enabled",
+        )
+    )
+    db.flush()
+    db.get(Department, "D_ZHIBO").leader_id = "E_MULTI_LEADER"
+    kefu_report = WeeklyReport(
+        department_id="D_KEFU",
+        reporter_id="E_KEFU_LEADER",
+        week_key="2026-W50",
+        report_type=REPORT_TYPE_DEPARTMENT,
+        form_type="text",
+        status="SUBMITTED",
+        text_content={"done": "客服部周报"},
+    )
+    zhibo_report = WeeklyReport(
+        department_id="D_ZHIBO",
+        reporter_id="E_ZHIBO_LEADER",
+        week_key="2026-W50",
+        report_type=REPORT_TYPE_DEPARTMENT,
+        form_type="text",
+        status="SUBMITTED",
+        text_content={"done": "直播部周报"},
+    )
+    db.add_all([kefu_report, zhibo_report])
+    db.commit()
+
+    _as(client, db, "E_MULTI_LEADER")
+    summary = client.get(f"{PREFIX}/summary", params={"weekKey": "2026-W50"})
+    assert summary.status_code == 200, summary.text
+    items = summary.json()["items"]
+    assert [item["departmentId"] for item in items] == ["D_ZHIBO"]
+    assert items[0]["reportId"] == zhibo_report.id
+
+    # 管辖部门的详情可读，主部门（非管辖）的详情仍 403
+    assert client.get(f"{PREFIX}/{zhibo_report.id}").status_code == 200
+    assert client.get(f"{PREFIX}/{kefu_report.id}").status_code == 403
+
+    # HR 不受影响
+    _as(client, db, "E_HR")
+    assert client.get(f"{PREFIX}/{kefu_report.id}").status_code == 200
+    assert client.get(f"{PREFIX}/{zhibo_report.id}").status_code == 200
+
+
 # ── 按 report_type 隔离（2026-12-10，任务 3） ─────────────────────────
 
 

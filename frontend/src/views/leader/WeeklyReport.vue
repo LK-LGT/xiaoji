@@ -177,6 +177,7 @@
  * 3. 提交后仍可「更新并重新提交」—— 主管发现写错了不用找 HR 删数据。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { weeklyReportApi } from '@/api/weeklyReport'
 import type { WeeklyReportDetail, WeeklyReportItemInput } from '@/api/weeklyReport'
@@ -190,16 +191,20 @@ import {
   createEmptyWeeklyReportConfig,
   emptyWeeklyReportItem,
   formatTime,
+  normalizeWeekKey,
   resolveWeeklyReportFields,
   validateWeeklyReportForm,
   type WeeklyReportMetricRow,
 } from '../weeklyReportForm'
 
+const route = useRoute()
+
 const loading = ref(false)
 const savingDraft = ref(false)
 const submitting = ref(false)
 
-const weekKey = ref('')
+// 汇总页 / 提醒深链 `?weekKey=YYYY-Www` 必须作为首屏周次（与员工端一致）。
+const weekKey = ref(normalizeWeekKey(route.query.weekKey))
 const config = ref<WeeklyReportDeptConfig>(createEmptyWeeklyReportConfig())
 const report = ref<WeeklyReportDetail | null>(null)
 

@@ -227,6 +227,15 @@ def is_employee_reporter(db: Session, employee: Employee | None) -> bool:
     return _is_eligible_employee(db, employee)
 
 
+def _require_employee_reporter(db: Session, employee: Employee) -> None:
+    """提交入口的纵深防御：资格变更后旧卡片回调也不能写员工周报。"""
+    if not is_employee_reporter(db, employee):
+        raise WeeklyReportFeishuError(
+            "飞书员工周报只给**普通员工**填：你是部门负责人 / HR / 管理员，"
+            "请在主管端填报部门周报。"
+        )
+
+
 def employee_department(db: Session, employee: Employee) -> Department:
     """员工周报归属部门 —— 就是员工自己的部门，**不接受卡片传入的值**。"""
     if not is_employee_reporter(db, employee):
@@ -296,6 +305,7 @@ def submit_employee_text_report(
     form_value: dict[str, Any],
 ) -> WeeklyReport:
     """员工文字周报提交 → 存档（report_type=employee，与主管周报隔离）。"""
+    _require_employee_reporter(db, employee)
     department, config = _employee_context(db, employee)
     fields = text_fields(config)
     content = parse_text_form(fields, form_value)
@@ -417,6 +427,7 @@ def submit_employee_sheet_report(
         raise WeeklyReportFeishuError(
             "缺少飞书表格客户端，无法读取表格。请重新点「表格汇报」再试。"
         )
+    _require_employee_reporter(db, employee)
     department, config = _employee_context(db, employee)
     report = store.find_report(
         db,
@@ -475,6 +486,7 @@ def submit_employee_table_form(
     form_value: dict[str, Any],
 ) -> WeeklyReport:
     """员工「表格汇报」卡片内表单提交 → 校验 → 存档。"""
+    _require_employee_reporter(db, employee)
     department, config = _employee_context(db, employee)
     metrics, items = table_form_payload(config, form_value)
     try:
@@ -682,6 +694,7 @@ def create_sheet_report(
             department_id=department.id,
             reporter_id=employee.id,
             week_key=week_key,
+            report_type=REPORT_TYPE_DEPARTMENT,
             form_type=store.FORM_SHEET,
             status=store.STATUS_DRAFT,
         )

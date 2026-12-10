@@ -165,6 +165,14 @@ test('leader and employee pages share form helpers and metric/item tables', () =
   assert.match(metricTable, /readonly \|\| row\.active === false/)
   // 历史详情兜底与当前编辑区一致（fields 为空时回退 textSections）
   assert.match(formUtils, /config\.textSections/, '共享字段兜底必须包含 textSections')
+
+  // 汇总页 / 提醒深链 ?weekKey=YYYY-Www：主管端也必须作为首屏周次
+  assert.match(leaderView, /import \{ useRoute \} from 'vue-router'/)
+  assert.match(
+    leaderView,
+    /normalizeWeekKey\(route\.query\.weekKey\)/,
+    '主管端首屏周次必须读取 route.query.weekKey 并归一化',
+  )
 })
 
 // ─────────────────────────────────────────────────────────────
