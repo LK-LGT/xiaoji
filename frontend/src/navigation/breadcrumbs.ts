@@ -94,6 +94,7 @@ const SECTION_TITLES: Record<string, string> = {
   '/employee/week-plans': '周计划',
   '/employee/day-plans': '日计划',
   '/employee/results': '成果管理',
+  '/employee/weekly-reports': '周报',
   '/employee/performance-evidence': '绩效依据',
   '/employee/appeals': '申诉记录',
   '/dispute/cases': '争议案件',

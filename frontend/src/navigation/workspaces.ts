@@ -141,6 +141,7 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
       { label: '周计划', path: '/employee/week-plans', icon: '▤', permission: 'dashboard:view' },
       { label: '日计划', path: '/employee/day-plans', icon: '◷', permission: 'planning:day:view' },
       { label: '成果管理', path: '/employee/results', icon: '◇', permission: 'planning:result:view' },
+      { label: '周报', path: '/employee/weekly-reports', icon: '▥', permission: 'weekly-report:employee:submit' },
       { label: '绩效依据', path: '/employee/performance-evidence', icon: '◇', permission: 'dashboard:view' },
       { label: '绩效问答', path: '/qa', icon: '?', permission: 'performance:dashboard:view' },
       { label: '申诉记录', path: '/employee/appeals', icon: '!', permission: 'dashboard:view' },

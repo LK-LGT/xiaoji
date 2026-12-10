@@ -210,6 +210,8 @@ ROLE_UI_PERMISSIONS: dict[str, list[str]] = {
         # ★ BP-2：员工填报工作�� / 发起异议
         "pan:workload:view",
         "pan:workload:submit",
+        # ★ 员工周报（2026-12-10）：员工本人填报自己的周报
+        "weekly-report:employee:submit",
     ],
     "manager": [
         "department:dashboard:view",

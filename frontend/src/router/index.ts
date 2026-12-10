@@ -49,6 +49,7 @@ import EmployeeWeekPlanDetail from '@/views/employee/EmployeeWeekPlanDetail.vue'
 import EmployeeResultCenter from '@/views/employee/EmployeeResultCenter.vue'
 import EmployeeResultPackageWorkspace from '@/views/employee/EmployeeResultPackageWorkspace.vue'
 import EmployeeResultArchiveDetail from '@/views/employee/EmployeeResultArchiveDetail.vue'
+import EmployeeWeeklyReports from '@/views/employee/EmployeeWeeklyReports.vue'
 
 import LeaderWorkbench from '@/views/leader/LeaderWorkbench.vue'
 import LeaderEmployeeWork from '@/views/leader/LeaderEmployeeWork.vue'
@@ -193,6 +194,8 @@ const router = createRouter({
 
     // --- 员工工作台 ---
     withAppShell('/employee/dashboard', EmployeeDashboard, { permission: 'dashboard:view' }, '/employee/workbench'),
+    // ★ 员工周报（2026-12-10）：路径被飞书提醒卡片硬编码引用，不能改名
+    withAppShell('/employee/weekly-reports', EmployeeWeeklyReports, { permission: 'weekly-report:employee:submit' }),
     { path: '/employee/month-detail', redirect: '/employee/month-plans' },
     { path: '/employee/month-plans/:id', redirect: '/employee/month-plans' },
     withAppShell('/employee/month-edit', EmployeeMonthPlanEdit, { permission: 'planning:month:view' }, ['/employee/month-plans/new/edit', '/employee/month-plans/:id/edit']),
