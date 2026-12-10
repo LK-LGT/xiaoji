@@ -76,6 +76,8 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
       //    「能看部门树」≠「能改板块开通范围」
       { label: '部门功能板块', path: '/system/department-modules', icon: '◫', permission: 'system:department-module:manage' },
       { label: '周报维度设置', path: '/system/weekly-report-settings', icon: '▤', permission: 'system:weekly-report:manage' },
+      // ★ 周报汇总（2026-12-10）：HR / 管理员看全部门主管与员工周报提交情况
+      { label: '周报汇总', path: '/weekly-report-summary', icon: '▦', permission: 'weekly-report:summary:view' },
       { label: '工作日规则', path: '/system/workday-rules', icon: '◷', permission: 'system:workday:view' },
       { label: '审计日志', path: '/system/audits', icon: '≡', permission: 'system:audit:view' },
       { label: 'AI 配置', path: '/system/ai', icon: '✦', permission: 'system:dashboard:view' },
@@ -121,6 +123,8 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
       { label: '我的日计划', path: '/leader/my-day-plans', icon: '◷', permission: 'leader:workbench:view' },
       { label: '我的成果', path: '/leader/results', icon: '◇', permission: 'leader:workbench:view' },
       { label: '周报汇报', path: '/leader/weekly-report', icon: '▥', permission: 'weekly-report:submit' },
+      // ★ 周报汇总（2026-12-10）：部门主管看本部门主管 / 员工周报提交情况
+      { label: '周报汇总', path: '/weekly-report-summary', icon: '▦', permission: 'weekly-report:summary:view' },
       { label: '月计划审批', path: '/leader/month-plan-approval', icon: '✓', permission: 'leader:month-approval:view' },
       { label: '周计划审批', path: '/leader/week-plan-approval', icon: '▤', permission: 'leader:workbench:view' },
       { label: '日计划点评', path: '/leader/daily-review', icon: '✓', permission: 'leader:daily-review:view' },

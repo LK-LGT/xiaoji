@@ -84,6 +84,47 @@ export interface WeeklyReportSummary {
   totalCount: number
 }
 
+/** 汇总页：某部门本周主管周报的提交情况。 */
+export interface WeeklyReportOverviewLeaderReport {
+  submitted: boolean
+  reporterName: string | null
+  submittedAt: string | null
+  riskCount: number
+  reportId: string | null
+}
+
+/** 汇总页：本部门员工本周已交报告（仅统计有资格填报的人）。 */
+export interface WeeklyReportOverviewEmployeeReport {
+  employeeId: string
+  name: string
+  status: 'DRAFT' | 'SUBMITTED'
+  submittedAt: string | null
+  reportId: string
+  formType: string
+}
+
+/** 汇总页：本部门员工周报的已交 / 未交情况。 */
+export interface WeeklyReportOverviewEmployeeReports {
+  total: number
+  submitted: number
+  pending: number
+  reports: WeeklyReportOverviewEmployeeReport[]
+  pendingEmployees: Array<{ employeeId: string; name: string }>
+}
+
+export interface WeeklyReportOverviewDepartment {
+  departmentId: string
+  departmentName: string
+  leaderReport: WeeklyReportOverviewLeaderReport
+  employeeReports: WeeklyReportOverviewEmployeeReports
+}
+
+/** `GET /weekly-reports/overview` 的响应（字段与后端 Task 6 一致）。 */
+export interface WeeklyReportOverviewResponse {
+  weekKey: string
+  departments: WeeklyReportOverviewDepartment[]
+}
+
 export const weeklyReportApi = {
   /** 主管端首屏：本部门配置 + 本期已有周报。 */
   getMy: (weekKey?: string) =>
@@ -107,5 +148,12 @@ export const weeklyReportApi = {
   getReport: (reportId: string) =>
     http.get<{ item: WeeklyReportDetail }, { item: WeeklyReportDetail }>(
       `/weekly-reports/${reportId}`,
+    ),
+
+  /** 汇总页：各部门主管交没交 + 员工周报已交 / 未交名单。 */
+  getOverview: (weekKey?: string) =>
+    http.get<WeeklyReportOverviewResponse, WeeklyReportOverviewResponse>(
+      '/weekly-reports/overview',
+      { params: weekKey ? { weekKey } : undefined },
     ),
 }

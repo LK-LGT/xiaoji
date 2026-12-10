@@ -62,6 +62,7 @@ import TeamLedger from '@/views/leader/TeamLedger.vue'
 import AiMonthPlanContext from '@/views/leader/AiMonthPlanContext.vue'
 import LeaderKnowledge from '@/views/leader/LeaderKnowledge.vue'
 import WeeklyReport from '@/views/leader/WeeklyReport.vue'
+import WeeklyReportOverview from '@/views/leader/WeeklyReportOverview.vue'
 
 import DepartmentDashboard from '@/views/department/DepartmentDashboard.vue'
 import MonthPlanApproval from '@/views/department/MonthPlanApproval.vue'
@@ -143,6 +144,8 @@ const router = createRouter({
     // --- 领导工作台 ---
     withAppShell('/leader/workbench', LeaderWorkbench, { permission: 'leader:workbench:view' }),
     withAppShell('/leader/weekly-report', WeeklyReport, { permission: 'weekly-report:submit' }),
+    // ★ 周报汇总（2026-12-10）：HR / 主管共用，路径不带 /leader/ 前缀
+    withAppShell('/weekly-report-summary', WeeklyReportOverview, { permission: 'weekly-report:summary:view' }),
     withAppShell('/leader/employees/:ownerId/work', LeaderEmployeeWork, { permission: 'leader:workbench:view' }),
     withAppShell('/leader/my-month-plans', EmployeeMonthPlanList, { permission: 'leader:workbench:view' }),
     withAppShell('/leader/my-month-plans/new/edit', EmployeeMonthPlanEdit, { permission: 'leader:workbench:view' }),
