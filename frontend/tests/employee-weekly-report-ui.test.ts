@@ -39,6 +39,18 @@ const viewPath = fileURLToPath(
   new URL('../src/views/employee/EmployeeWeeklyReports.vue', import.meta.url),
 )
 const view = readFileSync(viewPath, 'utf8')
+const formUtils = readFileSync(
+  fileURLToPath(new URL('../src/views/weeklyReportForm.ts', import.meta.url)),
+  'utf8',
+)
+const leaderView = readFileSync(
+  fileURLToPath(new URL('../src/views/leader/WeeklyReport.vue', import.meta.url)),
+  'utf8',
+)
+const metricTable = readFileSync(
+  fileURLToPath(new URL('../src/views/WeeklyReportMetricTable.vue', import.meta.url)),
+  'utf8',
+)
 const authPy = readFileSync(
   fileURLToPath(new URL('../../backend/app/routes/auth.py', import.meta.url)),
   'utf8',
@@ -128,6 +140,31 @@ test('employee weekly report page exists and implements the full flow', () => {
   assert.match(view, /employeeWeeklyReportApi/)
   assert.match(view, /history/)
   assert.match(view, /readonly/)
+  // 飞书提醒深链：?weekKey=YYYY-Www 必须作为首屏周次
+  assert.match(view, /route\.query\.weekKey/)
+  // getMy 403 等错误要保留错误态，不能留一个可点但必失败的提交按钮
+  assert.match(view, /loadError/)
+})
+
+// ─────────────────────────────────────────────────────────────
+// 4b. 主管端 / 员工端共用表单逻辑（防止再次复制粘贴）
+// ─────────────────────────────────────────────────────────────
+
+test('leader and employee pages share form helpers and metric/item tables', () => {
+  for (const page of [view, leaderView]) {
+    assert.match(page, /from '\.\.\/weeklyReportForm'/, '两端都必须使用共享表单逻辑')
+    assert.match(page, /WeeklyReportMetricTable/, '指标表必须复用共享组件')
+    assert.match(page, /WeeklyReportItemTable/, '工作事项表必须复用共享组件')
+  }
+
+  // 后端指标 id 恒为 0：有效与否只能看 active，绝不能按 id 过滤。
+  assert.doesNotMatch(view, /row\.id > 0/, '员工端不能用 id > 0 过滤指标')
+  assert.match(formUtils, /row\.active !== false/, '共享逻辑必须按 active 判断指标有效性')
+  assert.match(formUtils, /filter\(isActiveMetricRow\)/, 'payload 必须复用有效指标过滤')
+  assert.match(metricTable, /已下线/, '已停用指标必须标「已下线」且禁用输入')
+  assert.match(metricTable, /readonly \|\| row\.active === false/)
+  // 历史详情兜底与当前编辑区一致（fields 为空时回退 textSections）
+  assert.match(formUtils, /config\.textSections/, '共享字段兜底必须包含 textSections')
 })
 
 // ─────────────────────────────────────────────────────────────

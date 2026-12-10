@@ -13,12 +13,19 @@
         <el-select v-model="weekKey" style="width: 160px" @change="load">
           <el-option v-for="w in weekOptions" :key="w.value" :label="w.label" :value="w.value" />
         </el-select>
-        <el-button v-if="!readonly" :loading="savingDraft" @click="save(false)">保存草稿</el-button>
+        <el-button
+          v-if="!readonly"
+          :loading="savingDraft"
+          :disabled="Boolean(loadError)"
+          @click="save(false)"
+        >
+          保存草稿
+        </el-button>
         <el-button
           v-if="!readonly"
           type="primary"
           :loading="submitting"
-          :disabled="config.published === false"
+          :disabled="config.published === false || Boolean(loadError)"
           @click="save(true)"
         >
           提交周报
@@ -27,7 +34,17 @@
     </div>
 
     <el-alert
-      v-if="config.published === false"
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      show-icon
+      title="员工周报加载失败，暂时不能填写"
+      :description="loadError"
+      style="margin-bottom: 16px"
+    />
+
+    <el-alert
+      v-if="config.published === false && !loadError"
       type="error"
       :closable="false"
       show-icon
@@ -37,12 +54,12 @@
     />
 
     <el-alert
-      v-if="config.enabled === false"
+      v-if="config.enabled === false && !loadError"
       type="warning"
       :closable="false"
       show-icon
-      title="本部门的员工周报已暂停"
-      description="仍可填写并保存，但不会计入汇总；如需恢复请联系 HR 或管理员。"
+      title="本部门的员工周报模板已停用"
+      description="仍可查看和记录本周内容；汇总口径不受此处影响。如需恢复请联系 HR 或管理员。"
       style="margin-bottom: 16px"
     />
 
@@ -92,33 +109,13 @@
 
           <!-- 指标表格字段：指标来自后台配置，填「本周实际」 -->
           <template v-if="field.type === 'metric_table'">
-            <small class="hint">这里填的「本周实际」是唯一进趋势和环比的数据。</small>
-            <el-table :data="metricRows" stripe size="small" empty-text="后台还没给本部门配置指标">
-              <el-table-column label="指标" min-width="150">
-                <template #default="{ row }">{{ row.name }}</template>
-              </el-table-column>
-              <el-table-column label="周目标" width="100">
-                <template #default="{ row }">{{ row.target || '—' }}</template>
-              </el-table-column>
-              <el-table-column label="单位" width="80">
-                <template #default="{ row }">{{ row.unit || '—' }}</template>
-              </el-table-column>
-              <el-table-column label="本周实际" width="140">
-                <template #default="{ row }">
-                  <el-input v-model="row.actual" maxlength="64" placeholder="填实际值" :disabled="readonly" />
-                </template>
-              </el-table-column>
-              <el-table-column label="环比" width="120">
-                <template #default="{ row }">
-                  <el-input v-model="row.mom" maxlength="32" placeholder="如 +5%" :disabled="readonly" />
-                </template>
-              </el-table-column>
-              <el-table-column label="说明" min-width="160">
-                <template #default="{ row }">
-                  <el-input v-model="row.note" maxlength="2000" placeholder="口径 / 异常原因" :disabled="readonly" />
-                </template>
-              </el-table-column>
-            </el-table>
+            <WeeklyReportMetricTable
+              :rows="metricRows"
+              :readonly="readonly"
+              compact
+              size="small"
+              hint="这里填的「本周实际」是唯一进趋势和环比的数据。"
+            />
           </template>
 
           <!-- 单选 / 多选 -->
@@ -184,32 +181,12 @@
           <p>指标来自部门模板；只有这里填的「本周实际」参与趋势和环比。</p>
         </div>
       </div>
-      <el-table :data="metricRows" stripe empty-text="后台还没给本部门配置指标">
-        <el-table-column label="指标" min-width="160">
-          <template #default="{ row }">{{ row.name }}</template>
-        </el-table-column>
-        <el-table-column label="周目标" width="110">
-          <template #default="{ row }">{{ row.target || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="单位" width="90">
-          <template #default="{ row }">{{ row.unit || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="本周实际" width="150">
-          <template #default="{ row }">
-            <el-input v-model="row.actual" maxlength="64" placeholder="必填项之一" :disabled="readonly" />
-          </template>
-        </el-table-column>
-        <el-table-column label="环比" width="130">
-          <template #default="{ row }">
-            <el-input v-model="row.mom" maxlength="32" placeholder="如 +5% / -3" :disabled="readonly" />
-          </template>
-        </el-table-column>
-        <el-table-column label="说明" min-width="200">
-          <template #default="{ row }">
-            <el-input v-model="row.note" maxlength="2000" placeholder="口径 / 异常原因" :disabled="readonly" />
-          </template>
-        </el-table-column>
-      </el-table>
+      <WeeklyReportMetricTable
+        :rows="metricRows"
+        :readonly="readonly"
+        actual-placeholder="必填项之一"
+        mom-placeholder="如 +5% / -3"
+      />
 
       <div class="section-header" style="margin-top: 24px">
         <div>
@@ -218,73 +195,11 @@
         </div>
         <el-button v-if="!readonly" @click="addRow">+ 添加一行</el-button>
       </div>
-      <el-table :data="itemRows" stripe empty-text="至少加一行：工作事项 + 本周进展">
-        <el-table-column label="序号" width="64" align="center">
-          <template #default="{ $index }">{{ $index + 1 }}</template>
-        </el-table-column>
-        <el-table-column label="工作事项" min-width="200">
-          <template #default="{ row }">
-            <el-input v-model="row.title" maxlength="2000" :disabled="readonly" />
-          </template>
-        </el-table-column>
-        <el-table-column label="负责人" width="120">
-          <template #default="{ row }">
-            <el-input v-model="row.owner" maxlength="64" :disabled="readonly" />
-          </template>
-        </el-table-column>
-        <el-table-column label="计划完成日" width="150">
-          <template #default="{ row }">
-            <el-date-picker
-              v-model="row.plannedDate"
-              type="date"
-              value-format="YYYY-MM-DD"
-              :disabled="readonly"
-              placeholder="选日期"
-              style="width: 100%"
-            />
-          </template>
-        </el-table-column>
-        <el-table-column label="本周进展 / 结果" min-width="220">
-          <template #default="{ row }">
-            <el-input v-model="row.progress" type="textarea" :rows="2" maxlength="4000" :disabled="readonly" />
-          </template>
-        </el-table-column>
-        <el-table-column label="完成度 %" width="110">
-          <template #default="{ row }">
-            <el-input v-model="row.completion" maxlength="16" placeholder="0-100" :disabled="readonly" />
-          </template>
-        </el-table-column>
-        <el-table-column label="交付物 / 证据" min-width="170">
-          <template #default="{ row }">
-            <el-input v-model="row.deliverable" maxlength="4000" placeholder="链接 / 文件 / 数据" :disabled="readonly" />
-          </template>
-        </el-table-column>
-        <el-table-column label="下周计划" min-width="170">
-          <template #default="{ row }">
-            <el-input v-model="row.nextPlan" maxlength="4000" :disabled="readonly" />
-          </template>
-        </el-table-column>
-        <el-table-column label="风险 / 需协调" min-width="170">
-          <template #default="{ row }">
-            <el-input v-model="row.risk" maxlength="2000" :disabled="readonly" />
-          </template>
-        </el-table-column>
-        <el-table-column
-          v-for="col in config.extraColumns"
-          :key="col"
-          :label="col"
-          min-width="130"
-        >
-          <template #default="{ row }">
-            <el-input v-model="row.extra[col]" maxlength="500" :disabled="readonly" />
-          </template>
-        </el-table-column>
-        <el-table-column v-if="!readonly" label="操作" width="80" fixed="right">
-          <template #default="{ $index }">
-            <el-button link type="danger" @click="itemRows.splice($index, 1)">删除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+      <WeeklyReportItemTable
+        :rows="itemRows"
+        :extra-columns="config.extraColumns"
+        :readonly="readonly"
+      />
     </div>
 
     <!-- 历史周报 -->
@@ -404,26 +319,41 @@
  * 4. 与主管端周报是两套权限与命名空间，本页不展示部门汇总。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { employeeWeeklyReportApi } from '@/api/employeeWeeklyReport'
 import type { EmployeeWeeklyReportHistoryItem } from '@/api/employeeWeeklyReport'
-import type {
-  SaveMyWeekPayload,
-  WeeklyReportDetail,
-  WeeklyReportItemInput,
-} from '@/api/weeklyReport'
+import type { WeeklyReportDetail, WeeklyReportItemInput } from '@/api/weeklyReport'
 import type {
   WeeklyReportDeptConfig,
   WeeklyReportField,
-  WeeklyReportMetric,
 } from '@/api/weeklyReportSettings'
+import WeeklyReportItemTable from '../WeeklyReportItemTable.vue'
+import WeeklyReportMetricTable from '../WeeklyReportMetricTable.vue'
+import {
+  applyWeeklyReportState,
+  buildWeekOptions,
+  buildWeeklyReportPayload,
+  createEmptyWeeklyReportConfig,
+  emptyWeeklyReportItem,
+  formatTime,
+  normalizeWeekKey,
+  resolveWeeklyReportFields,
+  validateWeeklyReportForm,
+  type WeeklyReportMetricRow,
+} from '../weeklyReportForm'
+
+const route = useRoute()
 
 const loading = ref(false)
 const savingDraft = ref(false)
 const submitting = ref(false)
+/** getMy 403（HR / 主管 / 未配部门）时保留错误态，避免留一个可点但必失败的提交按钮。 */
+const loadError = ref('')
 
-const weekKey = ref('')
-const config = ref<WeeklyReportDeptConfig>(emptyConfig())
+// 飞书提醒深链 `/employee/weekly-reports?weekKey=YYYY-Www`
+const weekKey = ref(normalizeWeekKey(route.query.weekKey))
+const config = ref<WeeklyReportDeptConfig>(createEmptyWeeklyReportConfig())
 const report = ref<WeeklyReportDetail | null>(null)
 
 /** `{字段 key: 文本 或 选项数组}` —— 字段集合由部门员工模板决定。 */
@@ -436,28 +366,9 @@ const formType = ref<'text' | 'sheet'>('text')
 const readonly = computed(() => report.value?.status === 'SUBMITTED')
 
 /** 当前编辑内容：已提交按快照渲染；草稿 / 新填报按当前生效模板。 */
-const fields = computed<WeeklyReportField[]>(() => {
-  const snapshot = report.value?.templateSnapshot
-  if (snapshot?.length) return snapshot
-  return config.value.fields ?? config.value.textSections ?? []
-})
-
-function emptyConfig(): WeeklyReportDeptConfig {
-  return {
-    departmentId: '',
-    departmentName: '',
-    enabled: true,
-    extraColumns: [],
-    fields: [],
-    textSections: [],
-    generalFields: [],
-    metrics: [],
-    publishedVersion: null,
-    publishedAt: null,
-    hasUnpublishedChanges: false,
-    published: undefined,
-  }
-}
+const fields = computed<WeeklyReportField[]>(() =>
+  resolveWeeklyReportFields(config.value, report.value),
+)
 
 function textValue(key: string): string {
   const value = text[key]
@@ -473,228 +384,72 @@ function setValue(key: string, value: string | string[]) {
   text[key] = value
 }
 
-function isFilled(value: string | string[] | undefined): boolean {
-  if (Array.isArray(value)) return value.some((item) => item.trim())
-  return Boolean((value ?? '').trim())
-}
-
-interface MetricRow extends WeeklyReportMetric {
-  actual: string
-  mom: string
-  note: string
-}
-
-const metricRows = ref<MetricRow[]>([])
+const metricRows = ref<WeeklyReportMetricRow[]>([])
 const itemRows = ref<WeeklyReportItemInput[]>([])
 
-/** 最近 10 个 ISO 周（含本周）。 */
-const weekOptions = computed(() => {
-  const options: Array<{ value: string; label: string }> = []
-  const cursor = new Date()
-  for (let i = 0; i < 10; i += 1) {
-    const value = isoWeekKey(cursor)
-    options.push({ value, label: i === 0 ? `${value}（本周）` : value })
-    cursor.setDate(cursor.getDate() - 7)
-  }
-  return options
-})
-
-function isoWeekKey(input: Date): string {
-  const date = new Date(Date.UTC(input.getFullYear(), input.getMonth(), input.getDate()))
-  const day = date.getUTCDay() || 7
-  date.setUTCDate(date.getUTCDate() + 4 - day)
-  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1))
-  const week = Math.ceil(((date.getTime() - yearStart.getTime()) / 86400000 + 1) / 7)
-  return `${date.getUTCFullYear()}-W${String(week).padStart(2, '0')}`
-}
-
-function formatTime(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString('zh-CN', { hour12: false })
-}
-
-function emptyItem(): WeeklyReportItemInput {
-  return {
-    title: '',
-    owner: '',
-    plannedDate: '',
-    progress: '',
-    completion: '',
-    deliverable: '',
-    nextPlan: '',
-    risk: '',
-    extra: {},
-  }
-}
+const weekOptions = computed(() => buildWeekOptions())
 
 function addRow() {
-  itemRows.value.push(emptyItem())
+  itemRows.value.push(emptyWeeklyReportItem())
 }
 
 function resetText() {
   for (const key of Object.keys(text)) delete text[key]
 }
 
-function normalizeContent(
-  raw: Record<string, unknown> | null | undefined,
-): Record<string, string | string[]> {
-  const out: Record<string, string | string[]> = {}
-  for (const [key, value] of Object.entries(raw ?? {})) {
-    if (typeof value === 'string') out[key] = value
-    else if (Array.isArray(value)) out[key] = value.map((item) => String(item))
-  }
-  return out
-}
-
 function applyReport(detail: WeeklyReportDetail | null) {
   report.value = detail
-  if (!detail) {
-    resetText()
-    formType.value = 'text'
-    metricRows.value = (config.value.metrics ?? []).map((m) => ({
-      ...m,
-      actual: '',
-      mom: '',
-      note: '',
-    }))
-    itemRows.value = [emptyItem()]
-    return
-  }
+  // 员工端已提交按快照只读展示；主管端不传该选项，保持「可更新重提」。
+  const state = applyWeeklyReportState(config.value, detail, {
+    submittedSnapshot: true,
+  })
   resetText()
-  Object.assign(text, normalizeContent(detail.textContent))
-  formType.value = detail.formType
-
-  if (detail.status === 'SUBMITTED') {
-    // 已提交只读：指标按**提交时的快照值**展示，后台改模板不影响这一期。
-    metricRows.value = detail.metrics.map((m, index) => ({
-      id: index + 1,
-      metricKey: m.metricKey,
-      name: m.name,
-      target: m.target,
-      unit: m.unit,
-      sortOrder: index,
-      active: true,
-      actual: m.actual,
-      mom: m.mom,
-      note: m.note,
-    }))
-  } else {
-    const saved = new Map(detail.metrics.map((m) => [m.metricKey, m]))
-    metricRows.value = (config.value.metrics ?? []).map((m) => {
-      const value = saved.get(m.metricKey)
-      return { ...m, actual: value?.actual ?? '', mom: value?.mom ?? '', note: value?.note ?? '' }
-    })
-    // 已停用的指标若这一期有值，也按快照展示，避免员工以为数据丢了
-    for (const value of detail.metrics) {
-      if (!metricRows.value.some((row) => row.metricKey === value.metricKey)) {
-        metricRows.value.push({
-          id: -1 - metricRows.value.length,
-          metricKey: value.metricKey,
-          name: value.name,
-          target: value.target,
-          unit: value.unit,
-          sortOrder: 99,
-          active: false,
-          actual: value.actual,
-          mom: value.mom,
-          note: value.note,
-        })
-      }
-    }
-  }
-
-  itemRows.value = detail.items.length
-    ? detail.items.map((i) => ({ ...i, extra: { ...i.extra } }))
-    : [emptyItem()]
+  Object.assign(text, state.text)
+  formType.value = state.formType
+  metricRows.value = state.metricRows
+  itemRows.value = state.itemRows
 }
 
 async function load() {
   loading.value = true
+  loadError.value = ''
   try {
     const res = await employeeWeeklyReportApi.getMy(weekKey.value || undefined)
     weekKey.value = res.weekKey
     config.value = res.config
     applyReport(res.report)
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '周报加载失败')
+    loadError.value = error instanceof Error ? error.message : '周报加载失败'
+    ElMessage.error(loadError.value)
   } finally {
     loading.value = false
   }
 }
 
 function validate(): string | null {
-  if (config.value.published === false) {
-    return '员工周报模板尚未发布，请联系 HR 或部门负责人发布后再提交'
-  }
-  if (formType.value === 'text') {
-    for (const field of fields.value) {
-      if (field.type === 'metric_table') continue
-      const value = text[field.key]
-      if (!isFilled(value)) {
-        if (field.required) return `「${field.title}」不能为空`
-        continue
-      }
-      if (field.type === 'number') {
-        const raw = String(value).replace(/[%,]/g, '').trim()
-        if (Number.isNaN(Number(raw))) return `「${field.title}」请填数字`
-      }
-      if (field.type === 'select' && !field.options.includes(String(value))) {
-        return `「${field.title}」请从选项里选一个`
-      }
-      if (
-        field.type === 'multiselect' &&
-        arrayValue(field.key).some((item) => !field.options.includes(item))
-      ) {
-        return `「${field.title}」有不在选项里的值`
-      }
-    }
-    const hasText = Object.values(text).some(isFilled)
-    const hasMetric = metricRows.value.some((row) => row.actual.trim())
-    if (!hasText && !hasMetric) return '文字版至少要写一段内容'
-    return null
-  }
-
-  if (!metricRows.value.some((row) => row.actual.trim())) {
-    return '表格版至少要填一个指标的本周实际值'
-  }
-  const complete = itemRows.value.filter((row) => row.title.trim() && row.progress.trim())
-  if (!complete.length) return '表格版至少要有一行事项（工作事项 + 本周进展）'
-  for (const row of itemRows.value) {
-    const value = row.completion.trim().replace(/%$/, '')
-    if (!value) continue
-    const number = Number(value)
-    if (Number.isNaN(number) || number < 0 || number > 100) {
-      return `「${row.title || '未命名事项'}」的完成度必须是 0-100 的数字`
-    }
-  }
-  return null
+  return validateWeeklyReportForm({
+    config: config.value,
+    formType: formType.value,
+    fields: fields.value,
+    text,
+    metricRows: metricRows.value,
+    itemRows: itemRows.value,
+  })
 }
 
-function buildPayload(submit: boolean): SaveMyWeekPayload {
-  return {
+function buildPayload(submit: boolean) {
+  return buildWeeklyReportPayload({
     weekKey: weekKey.value,
     formType: formType.value,
-    textContent: { ...text },
-    metrics: metricRows.value
-      .filter((row) => row.id > 0)
-      .map((row) => ({
-        metricKey: row.metricKey,
-        actual: row.actual.trim(),
-        mom: row.mom.trim(),
-        note: row.note.trim(),
-      })),
-    items: itemRows.value.map((row) => ({
-      ...row,
-      completion: row.completion.trim().replace(/%$/, ''),
-      extra: { ...row.extra },
-    })),
+    text,
+    metricRows: metricRows.value,
+    itemRows: itemRows.value,
     submit,
-  }
+  })
 }
 
 async function save(submit: boolean) {
-  if (!weekKey.value || readonly.value) return
+  if (!weekKey.value || readonly.value || loadError.value) return
   if (submit) {
     const message = validate()
     if (message) {
@@ -726,12 +481,10 @@ const historyDialogVisible = ref(false)
 const historyOpenLoading = ref(false)
 const historyReport = ref<WeeklyReportDetail | null>(null)
 
-/** 历史详情按提交当时的模板快照展示。 */
-const historyFields = computed<WeeklyReportField[]>(() => {
-  const snapshot = historyReport.value?.templateSnapshot
-  if (snapshot?.length) return snapshot
-  return config.value.fields ?? []
-})
+/** 历史详情按提交当时的模板快照展示；缺快照时与当前编辑区同一兜底。 */
+const historyFields = computed<WeeklyReportField[]>(() =>
+  resolveWeeklyReportFields(config.value, historyReport.value),
+)
 
 /** 文字字段单独渲染；`metric_table` 归到下面的指标表。 */
 const historyTextFields = computed(() =>
