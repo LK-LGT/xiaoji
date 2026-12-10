@@ -34,6 +34,7 @@ from ..dependencies import get_current_user
 from ..domain.models import Department, Employee
 from ..domain.weekly_report_models import (
     REPORT_TYPE_DEPARTMENT,
+    REPORT_TYPE_EMPLOYEE,
     WeeklyReport,
     WeeklyReportItem,
     WeeklyReportMetricValue,
@@ -45,6 +46,7 @@ from ..services.weekly_report_config import (
     serialize_effective_config,
     week_key_for,
 )
+from ..services.weekly_report_eligibility import eligible_employees
 
 logger = logging.getLogger(__name__)
 
@@ -437,6 +439,141 @@ def weekly_report_summary(
         "items": items,
         "submittedCount": sum(1 for i in items if i["submitted"]),
         "totalCount": len(items),
+    }
+
+
+def _leader_report_view(
+    db: Session, department_id: str, week_key: str
+) -> dict[str, Any]:
+    """该部门本周最新一条**已提交**的主管周报（只看 department 类型）。"""
+    report = db.scalars(
+        select(WeeklyReport)
+        .where(
+            WeeklyReport.report_type == REPORT_TYPE_DEPARTMENT,
+            WeeklyReport.department_id == department_id,
+            WeeklyReport.week_key == week_key,
+            WeeklyReport.status == STATUS_SUBMITTED,
+        )
+        .order_by(WeeklyReport.submitted_at.desc(), WeeklyReport.updated_at.desc())
+        .limit(1)
+    ).first()
+    if report is None:
+        return {
+            "submitted": False,
+            "reporterName": None,
+            "submittedAt": None,
+            "riskCount": 0,
+            "reportId": None,
+        }
+    reporter = db.get(Employee, report.reporter_id)
+    risks = db.scalars(
+        select(WeeklyReportItem.risk).where(WeeklyReportItem.report_id == report.id)
+    ).all()
+    return {
+        "submitted": True,
+        "reporterName": reporter.name if reporter else None,
+        "submittedAt": report.submitted_at.isoformat()
+        if report.submitted_at
+        else None,
+        "riskCount": sum(1 for risk in risks if (risk or "").strip()),
+        "reportId": report.id,
+    }
+
+
+def _employee_report_view(
+    db: Session,
+    department: Department,
+    week_key: str,
+) -> dict[str, Any]:
+    """本部门员工周报已交 / 未交名单（只统计有资格填报的人）。"""
+    eligible = eligible_employees(db, department.id)
+    eligible_ids = {employee.id for employee in eligible}
+
+    reports = list(
+        db.scalars(
+            select(WeeklyReport).where(
+                WeeklyReport.report_type == REPORT_TYPE_EMPLOYEE,
+                WeeklyReport.department_id == department.id,
+                WeeklyReport.week_key == week_key,
+            )
+        ).all()
+    )
+    # 非填报人（如主管/HR）历史遗留的 employee 报告不混入统计
+    reports = [report for report in reports if report.reporter_id in eligible_ids]
+
+    submitted_ids = {
+        report.reporter_id
+        for report in reports
+        if report.status == STATUS_SUBMITTED
+    }
+    name_by_id = {employee.id: employee.name for employee in eligible}
+    report_items = [
+        {
+            "employeeId": report.reporter_id,
+            "name": name_by_id.get(report.reporter_id, ""),
+            "status": report.status,
+            "submittedAt": report.submitted_at.isoformat()
+            if report.submitted_at
+            else None,
+            "reportId": report.id,
+            "formType": report.form_type,
+        }
+        for report in reports
+    ]
+    report_items.sort(key=lambda item: (item["name"], item["employeeId"]))
+    pending = [
+        employee for employee in eligible if employee.id not in submitted_ids
+    ]
+    return {
+        "total": len(eligible),
+        "submitted": len(submitted_ids),
+        "pending": len(pending),
+        "reports": report_items,
+        "pendingEmployees": [
+            {"employeeId": employee.id, "name": employee.name}
+            for employee in pending
+        ],
+    }
+
+
+@router.get("/overview")
+def weekly_report_overview(
+    week_key: str | None = Query(None, alias="weekKey"),
+    db: Session = Depends(get_db),
+    user: Employee = Depends(get_current_user),
+) -> dict[str, Any]:
+    """汇总页：各部门主管交没交 + 员工周报已交/未交名单。
+
+    权限沿用 ``_require_reader``：HR / 管理员看全公司，部门主管只看
+    ``Department.leader_id == user.id`` 的部门，其余 403。
+    """
+    _require_reader(db, user)
+    week_key = week_key or week_key_for(date.today())
+    if not WEEK_KEY_RE.match(week_key):
+        raise HTTPException(status_code=400, detail="weekKey 格式应为 YYYY-Www")
+
+    departments_query = (
+        select(Department)
+        .where(Department.active.is_(True))
+        .order_by(Department.name, Department.id)
+    )
+    if not has_weekly_report_manage(db, user):
+        departments_query = departments_query.where(
+            Department.leader_id == user.id
+        )
+    departments = list(db.scalars(departments_query).all())
+
+    return {
+        "weekKey": week_key,
+        "departments": [
+            {
+                "departmentId": department.id,
+                "departmentName": department.name,
+                "leaderReport": _leader_report_view(db, department.id, week_key),
+                "employeeReports": _employee_report_view(db, department, week_key),
+            }
+            for department in departments
+        ],
     }
 
 
