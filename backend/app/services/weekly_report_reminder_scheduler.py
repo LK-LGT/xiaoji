@@ -23,10 +23,10 @@ from typing import Any
 from ..core.config import settings
 from ..core.db import get_sessionmaker
 from ..core.observability import log_exception, observed_job
-from ..domain.models import _now
 from .weekly_report_reminder import (
     due_reminder,
     get_or_create_config,
+    local_now,
     send_hr_digest,
     send_reminders,
 )
@@ -109,9 +109,11 @@ def run_weekly_reminder(
     Returns:
         不在提醒窗口 → ``None``；否则返回本轮摘要
         ``{"kind", "weekKey", "sent", "skipped", "failed",
-           "digestSent", "digestSkipped", "digestFailed"}``。
+           "digestSent", "digestSkipped", "digestFailed"}``；
+        本轮失败 → ``{"error": 脱敏后的原因}``（由 ``_loop`` 统一记录日志）。
     """
-    current = now or _now()
+    # ``_now()`` 是 UTC；提醒配置按业务本地时间（UTC+8）解释，默认取本地时间。
+    current = now or local_now()
     db = get_sessionmaker()()
     try:
         config = get_or_create_config(db)
@@ -149,9 +151,10 @@ def run_weekly_reminder(
         }
     except Exception as exc:
         db.rollback()
-        log_exception(logger, "周报提醒轮次异常", exc=exc)
-        _set_state(last_result="error", last_error=safe_error_text(exc))
-        raise
+        # 只返回失败原因；统一由 ``_loop`` 记录一次，避免同一异常打两条日志。
+        reason = safe_error_text(exc)
+        _set_state(last_result="error", last_error=reason)
+        return {"error": reason}
     finally:
         db.close()
 
@@ -167,13 +170,26 @@ def _loop() -> None:
     while not _stop_event.wait(_TICK_SECONDS):
         try:
             with _lock:
-                now = _now()
+                now = local_now()
                 result = run_weekly_reminder(now=now)
                 if result is None:
                     continue
+                if result.get("error"):
+                    logger.error("周报提醒轮次异常: %s", result["error"])
+                    _set_state(
+                        last_run_at=now,
+                        last_finished_at=local_now(),
+                        last_result="error",
+                        last_error=result["error"],
+                        consecutive_failures=int(
+                            _state.get("consecutive_failures") or 0
+                        )
+                        + 1,
+                    )
+                    continue
                 _set_state(
                     last_run_at=now,
-                    last_finished_at=_now(),
+                    last_finished_at=local_now(),
                     last_error="",
                     consecutive_failures=0,
                 )

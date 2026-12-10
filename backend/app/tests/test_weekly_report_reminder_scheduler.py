@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
@@ -233,6 +233,22 @@ def test_due_reminder_weekday_is_iso_not_python_weekday(db):
     ) is None
 
 
+def test_due_reminder_uses_asia_shanghai_business_time(db):
+    """配置时间是本地时间（UTC+8），UTC 时钟必须先换算。"""
+    _config(db, enabled=True, first_weekday=5, first_time="17:00")
+
+    # UTC 周五 09:00 == 本地周五 17:00 -> 触发
+    assert reminder.due_reminder(
+        reminder.get_or_create_config(db),
+        datetime(2026, 12, 11, 9, 0, tzinfo=UTC),
+    ) == ("first", WEEK)
+    # UTC 周五 17:00 == 本地周六 01:00 -> 不触发
+    assert reminder.due_reminder(
+        reminder.get_or_create_config(db),
+        datetime(2026, 12, 11, 17, 0, tzinfo=UTC),
+    ) is None
+
+
 def test_due_reminder_second_targets_previous_week_and_respects_switch(db):
     _config(
         db,
@@ -342,6 +358,33 @@ def test_hr_digest_respects_switch_and_dedupes(db, org):
     second = reminder.send_hr_digest(db, client, kind="first", week_key=WEEK)
     assert second == {"sent": 0, "skipped": 1, "failed": 0}
     assert len(client.calls) == 1
+
+
+def test_hr_who_is_leader_receives_leader_reminder_and_digest(db, org):
+    """HR 同时是未交主管：主管提醒与 HR 汇总卡各占一行日志，互不吞掉。"""
+    publish_dept_config(
+        db,
+        db.get(Department, "D_HR"),
+        publisher_id=None,
+        report_type=REPORT_TYPE_DEPARTMENT,
+    )
+    client = FakeClient()
+
+    direct = reminder.send_reminders(db, client, kind="first", week_key=WEEK)
+    assert direct["sent"] == 3  # 员工A + 客服主管 + HR 主管
+
+    digest = reminder.send_hr_digest(db, client, kind="first", week_key=WEEK)
+    assert digest == {"sent": 1, "skipped": 0, "failed": 0}
+
+    hr_logs = {
+        (row.reminder_kind, row.target_type)
+        for row in db.scalars(
+            select(WeeklyReportReminderLog).where(
+                WeeklyReportReminderLog.employee_id == "E_HR"
+            )
+        ).all()
+    }
+    assert hr_logs == {("first", "leader"), ("hr_digest", "hr")}
 
 
 # ---------------------------------------------------------------------------

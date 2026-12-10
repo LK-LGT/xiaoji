@@ -343,7 +343,8 @@ class WeeklyReportReminderLog(Base):
     """提醒发送日志（唯一键去重：进程重启 / 多实例都不会重复发）。
 
     ``(reminder_kind, week_key, employee_id)`` 唯一 —— 发送前先插一行，
-    冲突即表示已经发过，直接跳过。
+    冲突即表示已经发过，直接跳过。``reminder_kind`` 取 ``first`` /
+    ``second`` / ``hr_digest``；HR 汇总卡用自己的键，避免被主管提醒吞掉。
     """
 
     __tablename__ = "weekly_report_reminder_log"
@@ -357,11 +358,11 @@ class WeeklyReportReminderLog(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    #: first / second
+    #: first / second / hr_digest
     reminder_kind: Mapped[str] = mapped_column(String(16), nullable=False)
     week_key: Mapped[str] = mapped_column(String(16), nullable=False)
     employee_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    #: employee / leader
+    #: employee / leader / hr
     target_type: Mapped[str] = mapped_column(String(16), nullable=False)
     sent_at: Mapped[datetime] = mapped_column(
         DateTime, default=_now, nullable=False

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -51,9 +51,14 @@ logger = logging.getLogger(__name__)
 #: 单行配置固定主键
 CONFIG_ID = 1
 
-#: 提醒类型：首次 / 补提醒（第二次）
+#: 提醒类型：首次 / 补提醒（第二次）/ HR 汇总卡
 KIND_FIRST = "first"
 KIND_SECOND = "second"
+KIND_HR_DIGEST = "hr_digest"
+
+#: 提醒时间是业务本地时间（Asia/Shanghai，UTC+8）；
+#: ``_now()`` 是 naive UTC，比较前必须先换算，否则整体偏 8 小时。
+_LOCAL_TZ = timezone(timedelta(hours=8))
 
 #: 提醒对象类型
 TARGET_EMPLOYEE = "employee"
@@ -170,6 +175,22 @@ def _parse_hhmm(raw: str) -> tuple[int, int] | None:
     return hour, minute
 
 
+def local_now() -> datetime:
+    """当前业务本地时间（naive，UTC+8），供调度器按本地时间判断。"""
+    return datetime.now(UTC).astimezone(_LOCAL_TZ).replace(tzinfo=None)
+
+
+def _as_local(now: datetime) -> datetime:
+    """统一成本地 naive 时间。
+
+    - aware datetime（如 UTC）：显式换算到 UTC+8；
+    - naive datetime：视为调用方已给出的本地时间（测试固定时钟用）。
+    """
+    if now.tzinfo is None:
+        return now
+    return now.astimezone(_LOCAL_TZ).replace(tzinfo=None)
+
+
 def _in_window(now: datetime, hhmm: str) -> bool:
     """``[到点, 到点+10 分钟)`` —— 与每日推送保持同一套窗口语义。"""
     parsed = _parse_hhmm(hhmm)
@@ -188,21 +209,24 @@ def due_reminder(
 
     ⚠️ **星期口径是 ISO**：``now.isoweekday()``（1=周一 … 7=周日），
     与配置表口径一致。不要改成 ``datetime.weekday()``（0=周一）。
+    ⚠️ 配置里的时间按业务本地时间（UTC+8）解释；aware ``now`` 会先换算，
+    naive ``now`` 视为本地时间。
     """
     if not config.enabled:
         return None
 
-    weekday = now.isoweekday()
-    if weekday == int(config.first_weekday) and _in_window(now, config.first_time):
-        return (KIND_FIRST, week_key_for(now.date()))
+    local = _as_local(now)
+    weekday = local.isoweekday()
+    if weekday == int(config.first_weekday) and _in_window(local, config.first_time):
+        return (KIND_FIRST, week_key_for(local.date()))
 
     if (
         config.second_enabled
         and weekday == int(config.second_weekday)
-        and _in_window(now, config.second_time)
+        and _in_window(local, config.second_time)
     ):
         # 补提醒针对**上一周**：周一补的是上周没交的周报。
-        return (KIND_SECOND, week_key_for(now.date() - timedelta(days=7)))
+        return (KIND_SECOND, week_key_for(local.date() - timedelta(days=7)))
 
     return None
 
@@ -513,7 +537,12 @@ def send_hr_digest(
     kind: str,
     week_key: str,
 ) -> dict[str, int]:
-    """给 HR 发本周期汇总卡（受 ``hr_digest_enabled`` 控制，按人唯一去重）。"""
+    """给 HR 发本周期汇总卡（受 ``hr_digest_enabled`` 控制，按人唯一去重）。
+
+    ⚠️ 汇总卡用自己的 ``reminder_kind="hr_digest"``，**不占用** first/second
+    的键 —— 否则同一人既是未交主管又是 HR 时，主管提醒会把汇卡片吞掉。
+    ``kind`` 参数仅为调用对称保留，不再参与日志键。
+    """
     counts = {"sent": 0, "skipped": 0, "failed": 0}
     config = get_or_create_config(db)
     if not (config.enabled and config.hr_digest_enabled):
@@ -534,7 +563,7 @@ def send_hr_digest(
         outcome = _send_one(
             db,
             client,
-            kind=kind,
+            kind=KIND_HR_DIGEST,
             week_key=week_key,
             employee=employee,
             target_type=TARGET_HR,
@@ -544,7 +573,7 @@ def send_hr_digest(
 
     logger.info(
         "周报 HR 汇总卡发送完成 kind=%s week_key=%s sent=%s skipped=%s failed=%s",
-        kind,
+        KIND_HR_DIGEST,
         week_key,
         counts["sent"],
         counts["skipped"],
