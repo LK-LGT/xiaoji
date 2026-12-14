@@ -607,6 +607,142 @@ def _handle_attendance_dispute_form(
     return {"code": 0, "message": "异议已转给 HR"}
 
 
+def _persist_chat_dispute(
+    db: Session,
+    *,
+    open_id: str,
+    period: str,
+    days: list[int],
+    reason: str,
+    raw_text: str,
+) -> None:
+    """把对话里确认过的异议写进 ``attendance_month_dispute``（source=chat）。
+
+    ⚠️ 只留痕，**不改考勤、不进算分**；解析失败（周期格式不对、日期越界）
+    就跳过那一天，绝不让一次坏数据把回执也搞崩。
+    """
+    from datetime import date as _date
+
+    from ..services import attendance_reconcile
+    from ..services.feishu_approval_sync import resolve_employee_by_feishu_id
+
+    employee = resolve_employee_by_feishu_id(db, open_id)
+    if employee is None or len(period) < 7:
+        return
+    try:
+        year, month = int(period[:4]), int(period[5:7])
+    except ValueError:
+        return
+    for day in days:
+        try:
+            work_date = _date(year, month, int(day))
+        except (TypeError, ValueError):
+            continue
+        attendance_reconcile.open_dispute(
+            db,
+            employee_id=employee.id,
+            period_key_value=f"{year:04d}-{month:02d}",
+            work_date=work_date,
+            reason=reason or "other",
+            note=raw_text[:200],
+            source="chat",
+        )
+
+
+def _handle_attendance_reconcile_action(
+    db: Session,
+    client: FeishuClient,
+    action: dict[str, Any],
+) -> dict[str, Any]:
+    """月度考勤核对卡：确认无误 / 有异议（2026-12-14）。
+
+    ⚠️ **归属校验**：卡片可以转发，只认「点击者 == 卡上那个人」。
+    ⚠️ 异议**不在这里落库** —— 转回对话流让员工说清哪几天，
+    复用 ``feishu_attendance_intent.parse_dispute``，确认后才写
+    ``attendance_month_dispute``。
+    """
+    from ..services import attendance_reconcile
+    from ..services.feishu_approval_sync import resolve_employee_by_feishu_id
+    from ..services.weekly_report_reminder import local_now
+
+    open_id = action["open_id"]
+    value = action["value"] or {}
+    action_name = action["action"]
+    target_id = str(value.get("employee_id") or "").strip()
+    period_key = str(value.get("period_key") or "").strip()
+
+    if action_name == feishu_card.ACTION_ATTENDANCE_RECONCILE_DETAIL:
+        return {"code": 0, "message": "打开明细页"}
+
+    if not open_id or not target_id or not period_key:
+        return {"code": 0, "message": "回调参数不完整，已忽略"}
+
+    employee = resolve_employee_by_feishu_id(db, open_id)
+    if employee is None:
+        feishu_bot.send_card(
+            client,
+            receive_id=open_id,
+            card=feishu_card.build_error_card(
+                "找不到你的账号。\n\n请先让 HR 在系统里完成飞书账号绑定。"
+            ),
+        )
+        return {"code": 0, "message": "未绑定员工"}
+
+    if employee.id != target_id:
+        feishu_bot.send_card(
+            client,
+            receive_id=open_id,
+            card=feishu_card.build_error_card(
+                "这张考勤核对卡不是发给你的。\n\n请打开你自己收到的核对卡再操作。"
+            ),
+        )
+        return {"code": 0, "message": "卡片归属不匹配"}
+
+    period_label = f"{int(period_key.split('-')[1])} 月"
+
+    if action_name == feishu_card.ACTION_ATTENDANCE_RECONCILE_CONFIRM:
+        status = attendance_reconcile.confirm(
+            db, employee_id=employee.id, period_key_value=period_key, now=local_now()
+        )
+        if status == "not_found":
+            feishu_bot.send_card(
+                client,
+                receive_id=open_id,
+                card=feishu_card.build_error_card(
+                    f"{period_label}没有待核对的考勤记录。"
+                ),
+            )
+            return {"code": 0, "message": "核对记录不存在"}
+        if status == "already":
+            feishu_bot.send_card(
+                client,
+                receive_id=open_id,
+                card=feishu_card.build_attendance_reconcile_result_card(
+                    period_label=period_label, status="confirmed"
+                ),
+            )
+            return {"code": 0, "message": "已确认过"}
+        feishu_bot.send_card(
+            client,
+            receive_id=open_id,
+            card=feishu_card.build_attendance_reconcile_result_card(
+                period_label=period_label, status="confirmed"
+            ),
+        )
+        return {"code": 0, "message": "考勤核对已确认"}
+
+    # 有异议 → 转回对话流
+    feishu_bot.send_card(
+        client,
+        receive_id=open_id,
+        card=feishu_card.build_error_card(
+            f"好的，请直接回我一句，说明{period_label}哪几天有问题。\n\n"
+            "例如：`3 号、7 号我是休息` 或 `12 号我忘了打卡`。"
+        ),
+    )
+    return {"code": 0, "message": "已转入对话说明"}
+
+
 def _handle_attendance_dispute(
     db: Session,
     client: FeishuClient,
@@ -2429,6 +2565,15 @@ async def _handle_card_action(
     if action_name == feishu_card.ACTION_ATTENDANCE_DISPUTE_FORM:
         return _handle_attendance_dispute_form(db, client, action)
 
+    # ── 月度考勤核对卡（2026-12-14）──────────────────────────
+    # 系统主动推送的卡，不走会话；归属校验换成「点击者 == 卡片上的员工」。
+    if action_name in (
+        feishu_card.ACTION_ATTENDANCE_RECONCILE_CONFIRM,
+        feishu_card.ACTION_ATTENDANCE_RECONCILE_DISPUTE,
+        feishu_card.ACTION_ATTENDANCE_RECONCILE_DETAIL,
+    ):
+        return _handle_attendance_reconcile_action(db, client, action)
+
     # ── ★ 主管提交效果指标（2026-11-23 角色倒转）─────────────
     # ⚠️ **同样必须在会话校验之前处理** —— 系统主动推送的卡，
     #    点击者未必是那个会话的主人（卡片可以被转发）。
@@ -2540,6 +2685,17 @@ async def _handle_card_action(
         session.collected = {**collected, "status": "accepted"}
         session.state = feishu_bot.STATE_COMPLETED
         db.flush()
+
+        # 落库到 attendance_month_dispute（2026-12-14 起真正落库；
+        # 以前只标会话状态，异议在 HR 那边看不到）。
+        _persist_chat_dispute(
+            db,
+            open_id=open_id,
+            period=period,
+            days=days,
+            reason=reason,
+            raw_text=str(collected.get("raw_text") or ""),
+        )
 
         feishu_bot.send_card(
             client,

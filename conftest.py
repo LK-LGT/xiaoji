@@ -120,6 +120,9 @@ _TEST_SCHEDULER_OFF = {
     # ★ 考勤异常次日提醒（2026-12-11）
     #    ⚠️ 后台线程会每 60 秒读真实库；10:00 后可能真发飞书私聊 ⇒ 必须关。
     "ATTENDANCE_ANOMALY_NOTICE_ENABLED": "false",
+    # ★ 考勤周期提醒 + 月度核对（2026-12-14）
+    #    ⚠️ 后台线程每 60 秒检查触发点；周一/28 号/2 号可能真发飞书卡 ⇒ 必须关。
+    "ATTENDANCE_PERIOD_NOTICE_ENABLED": "false",
 }
 for _key, _value in _TEST_SCHEDULER_OFF.items():
     # ⚠️ 用直接赋值，不用 setdefault ——

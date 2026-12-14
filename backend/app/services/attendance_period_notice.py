@@ -1,0 +1,612 @@
+"""考勤周期提醒：周期口径与考勤判定（2026-12-14）。
+
+只做「查 + 算」，不发消息、不写库：
+
+- 周期边界：上周一~周日 / 当月 1–27 / 上月整月；
+- 无排班部门：按部门名匹配**及其全部下级**，这些部门只判
+  「正常 / 缺上班卡 / 缺下班卡 / 无打卡记录 / 休息（免打卡）」；
+- 有排班部门：迟到/早退换算成分钟数，缺卡区分缺哪一端。
+
+⚠️ 考勤只产出 reference_only 证据，这里算出来的任何数字都**不进算分**。
+"""
+from __future__ import annotations
+
+import logging
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..core.config import settings
+from ..domain.attendance_period_models import (
+    NOTICE_RECONCILE,
+    AttendanceMonthReconcile,
+    AttendancePeriodNoticeLog,
+)
+from ..domain.models import AttendanceRecord, Department, Employee
+from .access_control import _department_descendants
+from .attendance_anomaly_notice import format_shift_time
+from .feishu_card import (
+    build_attendance_monthly_card,
+    build_attendance_reconcile_card,
+    build_attendance_weekly_card,
+)
+
+logger = logging.getLogger(__name__)
+
+WEEKLY = "weekly"
+MONTHLY = "monthly"
+RECONCILE = "reconcile"
+
+_WEEKDAY_LABELS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+_LACK = "Lack"
+_NO_NEED_CHECK = "NoNeedCheck"
+
+
+# ---------------------------------------------------------------------------
+# 周期边界
+# ---------------------------------------------------------------------------
+
+
+def week_bounds(ref: date) -> tuple[date, date]:
+    """``ref`` 所在周的**上一周**（周一 ~ 周日）。"""
+    this_monday = ref - timedelta(days=ref.weekday())
+    return this_monday - timedelta(days=7), this_monday - timedelta(days=1)
+
+
+def month_bounds(ref: date, *, end_day: int | None = None) -> tuple[date, date]:
+    """``ref`` 所在月的 1 号 ~ ``end_day``（默认配置的 27 号，短月收敛到月末）。"""
+    limit = int(end_day if end_day is not None else settings.attendance_monthly_notice_end_day)
+    start = ref.replace(day=1)
+    return start, _clamp_day(start.year, start.month, limit)
+
+
+def reconcile_bounds(ref: date) -> tuple[date, date]:
+    """``ref`` 的**上一个月**整月。"""
+    first_this_month = ref.replace(day=1)
+    last_prev_month = first_this_month - timedelta(days=1)
+    return last_prev_month.replace(day=1), last_prev_month
+
+
+def _clamp_day(year: int, month: int, day: int) -> date:
+    if month == 12:
+        next_first = date(year + 1, 1, 1)
+    else:
+        next_first = date(year, month + 1, 1)
+    last_day = (next_first - timedelta(days=1)).day
+    return date(year, month, min(max(day, 1), last_day))
+
+
+def period_key(notice_type: str, start: date) -> str:
+    """``weekly`` → ``2026-W47``；``monthly``/``reconcile`` → ``2026-11``。"""
+    if notice_type == WEEKLY:
+        iso = start.isocalendar()
+        return f"{iso.year:04d}-W{iso.week:02d}"
+    return f"{start.year:04d}-{start.month:02d}"
+
+
+# ---------------------------------------------------------------------------
+# 无排班部门
+# ---------------------------------------------------------------------------
+
+
+def _configured_no_shift_names() -> set[str]:
+    raw = str(getattr(settings, "attendance_no_shift_departments", "") or "")
+    return {item.strip() for item in raw.split(",") if item.strip()}
+
+
+def no_shift_department_ids(db: Session) -> set[str]:
+    """配置里点名的部门 → 它们的全部部门 ID（含下级）。
+
+    配置写名字不写 ID：飞书同步会重写部门表，名字比 ID 稳定。
+    """
+    names = _configured_no_shift_names()
+    if not names:
+        return set()
+    rows = db.execute(select(Department.id, Department.name)).all()
+    root_ids = [str(dept_id) for dept_id, name in rows if str(name).strip() in names]
+    if not root_ids:
+        logger.warning("考勤无排班部门配置未匹配到任何部门，本次按全部有排班处理")
+        return set()
+    return _department_descendants(db, root_ids)
+
+
+def is_no_shift_employee(db: Session, department_id: str | None) -> bool:
+    if not department_id:
+        return False
+    return str(department_id) in no_shift_department_ids(db)
+
+
+# ---------------------------------------------------------------------------
+# 判定结果
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DayStatus:
+    work_date: date
+    weekday_label: str
+    abnormal: bool
+    label: str
+    #: late / early_leave / missing_punch / rest / normal / none
+    kind: str
+    #: 有排班部门的打卡时间 ``09:18 → 19:20``；无排班部门为空字符串
+    times: str = ""
+
+
+@dataclass(frozen=True)
+class EmployeePeriod:
+    employee: Employee
+    start: date
+    end: date
+    no_shift: bool
+    days: tuple[DayStatus, ...]
+
+    @property
+    def absent_days(self) -> tuple[DayStatus, ...]:
+        return tuple(day for day in self.days if day.abnormal)
+
+    @property
+    def counts(self) -> dict[str, int]:
+        counts: dict[str, int] = defaultdict(int)
+        for day in self.days:
+            counts[day.kind] += 1
+        counts.setdefault("normal", 0)
+        counts.setdefault("rest", 0)
+        counts.setdefault("late", 0)
+        counts.setdefault("early_leave", 0)
+        counts.setdefault("missing", 0)
+        counts.setdefault("absent", len(self.absent_days))
+        counts["total_days"] = len(self.days)
+        return dict(counts)
+
+
+# ---------------------------------------------------------------------------
+# 单条记录的文案
+# ---------------------------------------------------------------------------
+
+
+def _minutes(a: int | None, b: int | None) -> int | None:
+    if a is None or b is None:
+        return None
+    return max(0, int(b - a) // 60)
+
+
+def _scheduled_labels(record: AttendanceRecord) -> tuple[str, ...]:
+    """有排班部门：按飞书结果给出异常文案（不含请假/加班/外勤）。"""
+    present = set(record.anomaly_types or [])
+    labels: list[str] = []
+    if "late" in present:
+        late = _minutes(record.check_in_shift_time, record.check_in_time)
+        labels.append(f"迟到 {late} 分钟" if late else "迟到")
+    if "early_leave" in present:
+        early = _minutes(record.check_out_time, record.check_out_shift_time)
+        labels.append(f"早退 {early} 分钟" if early else "早退")
+    if "missing_punch" in present:
+        bad_in = record.check_in_result == _LACK
+        bad_out = record.check_out_result == _LACK
+        if bad_in and bad_out:
+            labels.append("缺上下班卡")
+        elif bad_in:
+            labels.append("缺上班卡")
+        elif bad_out:
+            labels.append("缺下班卡")
+        else:
+            labels.append("缺卡")
+    return tuple(labels)
+
+
+def _is_rest(record: AttendanceRecord) -> bool:
+    return (
+        record.check_in_result == _NO_NEED_CHECK
+        or record.check_out_result == _NO_NEED_CHECK
+    )
+
+
+def _no_shift_label(record: AttendanceRecord) -> str:
+    """无排班部门：只看上下班卡在不在，不看时间早晚。"""
+    if _is_rest(record):
+        return "休息（免打卡）"
+    has_in = record.check_in_time is not None
+    has_out = record.check_out_time is not None
+    if has_in and has_out:
+        return "正常"
+    if has_in:
+        return "缺下班卡"
+    if has_out:
+        return "缺上班卡"
+    return "无打卡记录"
+
+
+_NO_SHIFT_KIND = {
+    "正常": "normal",
+    "休息（免打卡）": "rest",
+    "缺上班卡": "missing",
+    "缺下班卡": "missing",
+    "无打卡记录": "missing",
+}
+
+
+def _times_label(records: list[AttendanceRecord]) -> str:
+    """取当天第一个班段的实际打卡时间；缺一端就只写一端。"""
+    if not records:
+        return ""
+    first = records[0]
+    start = format_shift_time(first.check_in_time)
+    end = format_shift_time(first.check_out_time)
+    if start and end:
+        return f"{start} → {end}"
+    return start or end or ""
+
+
+def _day_status(work_date: date, records: list[AttendanceRecord], *, no_shift: bool) -> DayStatus:
+    weekday_label = _WEEKDAY_LABELS[work_date.weekday()]
+    records = sorted(records, key=lambda item: (item.task_shift_type, item.shift_seq))
+
+    if no_shift:
+        labels = [_no_shift_label(record) for record in records]
+        # 同一天多个班段：有一个正常就算正常；否则取最严重的缺卡文案。
+        if "正常" in labels:
+            label = "正常"
+        elif "无打卡记录" in labels:
+            label = "无打卡记录"
+        elif "缺下班卡" in labels:
+            label = "缺下班卡"
+        elif "缺上班卡" in labels:
+            label = "缺上班卡"
+        else:
+            label = "休息（免打卡）"
+        kind = _NO_SHIFT_KIND[label]
+        return DayStatus(
+            work_date=work_date,
+            weekday_label=weekday_label,
+            abnormal=kind == "missing",
+            label=label,
+            kind=kind,
+            times="",
+        )
+
+    abnormal_labels: list[str] = []
+    kinds: list[str] = []
+    rest = False
+    times = _times_label(records)
+    for record in records:
+        if _is_rest(record):
+            rest = True
+        present = set(record.anomaly_types or [])
+        labels = _scheduled_labels(record)
+        abnormal_labels.extend(labels)
+        for anomaly in ("late", "early_leave", "missing_punch"):
+            if anomaly in present:
+                kinds.append(anomaly)
+
+    if abnormal_labels:
+        # 一天有多种异常时，按「迟到 → 早退 → 缺卡」的固定顺序合并。
+        order = {"late": 0, "early_leave": 1, "missing_punch": 2}
+        primary = next(
+            (kind for kind in sorted(set(kinds), key=lambda k: order[k])), None
+        )
+        return DayStatus(
+            work_date=work_date,
+            weekday_label=weekday_label,
+            abnormal=True,
+            label="、".join(abnormal_labels),
+            kind=primary or "absent",
+            times=times,
+        )
+    if rest:
+        return DayStatus(
+            work_date=work_date,
+            weekday_label=weekday_label,
+            abnormal=False,
+            label="休息（免打卡）",
+            kind="rest",
+            times=times,
+        )
+    return DayStatus(
+        work_date=work_date,
+        weekday_label=weekday_label,
+        abnormal=False,
+        label="正常",
+        kind="normal",
+        times=times,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 组装
+# ---------------------------------------------------------------------------
+
+
+def build_employee_period(
+    db: Session,
+    employee: Employee,
+    start: date,
+    end: date,
+    *,
+    no_shift: bool,
+) -> EmployeePeriod:
+    rows = list(
+        db.execute(
+            select(AttendanceRecord).where(
+                AttendanceRecord.employee_id == employee.id,
+                AttendanceRecord.work_date >= start,
+                AttendanceRecord.work_date <= end,
+            )
+        ).scalars()
+    )
+    grouped: dict[date, list[AttendanceRecord]] = defaultdict(list)
+    for record in rows:
+        grouped[record.work_date].append(record)
+
+    days = tuple(
+        _day_status(day, grouped[day], no_shift=no_shift) for day in sorted(grouped)
+    )
+    return EmployeePeriod(
+        employee=employee,
+        start=start,
+        end=end,
+        no_shift=no_shift,
+        days=days,
+    )
+
+
+def build_periods(
+    db: Session,
+    start: date,
+    end: date,
+    *,
+    employee_ids: Iterable[str] | None = None,
+) -> list[EmployeePeriod]:
+    """周期内有考勤记录的在职员工（按员工 ID 排序）。"""
+    stmt = (
+        select(Employee)
+        .join(AttendanceRecord, AttendanceRecord.employee_id == Employee.id)
+        .where(
+            AttendanceRecord.work_date >= start,
+            AttendanceRecord.work_date <= end,
+            Employee.employment_status == "active",
+        )
+        .distinct()
+        .order_by(Employee.id)
+    )
+    wanted = {str(value) for value in employee_ids} if employee_ids is not None else None
+    if wanted is not None:
+        if not wanted:
+            return []
+        stmt = stmt.where(Employee.id.in_(wanted))
+
+    no_shift_ids = no_shift_department_ids(db)
+    periods: list[EmployeePeriod] = []
+    for employee in db.execute(stmt).scalars():
+        periods.append(
+            build_employee_period(
+                db,
+                employee,
+                start,
+                end,
+                no_shift=str(employee.department_id or "") in no_shift_ids,
+            )
+        )
+    return periods
+
+
+# ---------------------------------------------------------------------------
+# 发送编排（2026-12-14）
+# ---------------------------------------------------------------------------
+
+
+def _period_web_base_url() -> str:
+    """卡片链接前缀；与每日异常提醒共用同一组配置，避免两份地址漂移。"""
+    return (
+        settings.attendance_anomaly_notice_web_base_url
+        or settings.weekly_report_web_base_url
+        or ""
+    )
+
+
+def _web_url(web_base_url: str) -> str:
+    base = (web_base_url or "").strip().rstrip("/")
+    return f"{base}/employee/dashboard" if base else ""
+
+
+def _period_label(start: date) -> str:
+    return f"{start.month} 月"
+
+
+def _build_period_card(
+    notice_type: str,
+    period: EmployeePeriod,
+    *,
+    period_key_value: str,
+    web_base_url: str,
+) -> dict[str, Any]:
+    url = _web_url(web_base_url)
+    if notice_type == MONTHLY:
+        return build_attendance_monthly_card(
+            employee_name=period.employee.name,
+            start=period.start,
+            end=period.end,
+            absent_days=period.absent_days,
+            counts=period.counts,
+            no_shift=period.no_shift,
+            url=url,
+        )
+    if notice_type == RECONCILE:
+        return build_attendance_reconcile_card(
+            employee_name=period.employee.name,
+            period_label=_period_label(period.start),
+            absent_days=period.absent_days,
+            counts=period.counts,
+            no_shift=period.no_shift,
+            employee_id=period.employee.id,
+            period_key=period_key_value,
+            url=url,
+        )
+    return build_attendance_weekly_card(
+        employee_name=period.employee.name,
+        start=period.start,
+        end=period.end,
+        absent_days=period.absent_days,
+        counts=period.counts,
+        no_shift=period.no_shift,
+        url=url,
+    )
+
+
+def _summary(period: EmployeePeriod) -> dict[str, Any]:
+    counts = period.counts
+    return {
+        "absent_days": len(period.absent_days),
+        "total_days": counts.get("total_days", 0),
+        "late": counts.get("late", 0),
+        "early_leave": counts.get("early_leave", 0),
+        "missing": counts.get("missing", 0),
+        "rest": counts.get("rest", 0),
+        "no_shift": period.no_shift,
+    }
+
+
+def _notice_log(
+    db: Session, notice_type: str, period_key_value: str, employee_id: str
+) -> AttendancePeriodNoticeLog | None:
+    return db.scalar(
+        select(AttendancePeriodNoticeLog).where(
+            AttendancePeriodNoticeLog.notice_type == notice_type,
+            AttendancePeriodNoticeLog.period_key == period_key_value,
+            AttendancePeriodNoticeLog.employee_id == employee_id,
+        )
+    )
+
+
+def _ensure_reconcile_row(
+    db: Session,
+    employee_id: str,
+    period_key_value: str,
+    message_id: str,
+    *,
+    start: date,
+    end: date,
+) -> None:
+    row = db.scalar(
+        select(AttendanceMonthReconcile).where(
+            AttendanceMonthReconcile.employee_id == employee_id,
+            AttendanceMonthReconcile.period_key == period_key_value,
+        )
+    )
+    if row is None:
+        row = AttendanceMonthReconcile(
+            employee_id=employee_id,
+            period_key=period_key_value,
+            period_start=start,
+            period_end=end,
+            status="pending",
+        )
+        db.add(row)
+    if message_id:
+        row.card_message_id = message_id
+
+
+def notify_period(
+    db: Session,
+    notice_type: str,
+    period_key_value: str,
+    start: date,
+    end: date,
+    *,
+    now: datetime,
+    client: Any,
+    web_base_url: str = "",
+) -> dict[str, Any]:
+    """给周期内有考勤记录的在职员工发卡片；``(notice_type, period_key, employee)`` 唯一。
+
+    ``client`` 为 ``None`` 时不发（只算候选），便于后台观察与测试。
+    """
+    result: dict[str, Any] = {
+        "period_key": period_key_value,
+        "notice_type": notice_type,
+        "candidate_count": 0,
+        "sent": 0,
+        "failed": 0,
+        "skipped": 0,
+        "skipped_no_open_id": 0,
+    }
+    if not start or not end or start > end:
+        return result
+    web_base_url = web_base_url or _period_web_base_url()
+
+    periods = build_periods(db, start, end)
+    result["candidate_count"] = len(periods)
+    max_attempts = int(settings.attendance_period_notice_max_attempts)
+
+    for period in periods:
+        employee = period.employee
+        if not employee.feishu_open_id:
+            result["skipped_no_open_id"] += 1
+            continue
+        log = _notice_log(db, notice_type, period_key_value, employee.id)
+        if log is not None:
+            if log.status == "sent":
+                result["skipped"] += 1
+                continue
+            if log.status == "failed" and (log.attempts or 0) >= max_attempts:
+                result["skipped"] += 1
+                continue
+        if log is None:
+            log = AttendancePeriodNoticeLog(
+                notice_type=notice_type,
+                period_key=period_key_value,
+                employee_id=employee.id,
+                period_start=start,
+                period_end=end,
+                status="pending",
+                attempts=0,
+            )
+            db.add(log)
+            db.flush()
+
+        card = _build_period_card(
+            notice_type,
+            period,
+            period_key_value=period_key_value,
+            web_base_url=web_base_url,
+        )
+        try:
+            if client is None:
+                raise RuntimeError("no client")
+            sent = client.send_card_message(employee.feishu_open_id, card)
+        except Exception as exc:  # noqa: BLE001 —— 单条失败不能拖垮整批
+            log.status = "failed"
+            log.attempts = (log.attempts or 0) + 1
+            log.last_error = type(exc).__name__
+            result["failed"] += 1
+            logger.warning(
+                "考勤周期提醒发送失败 notice_type=%s period_key=%s employee_id=%s attempt=%s error=%s",
+                notice_type,
+                period_key_value,
+                employee.id,
+                log.attempts,
+                type(exc).__name__,
+            )
+            continue
+
+        message_id = ""
+        if isinstance(sent, dict):
+            message_id = str(sent.get("message_id") or "")
+        log.status = "sent"
+        log.attempts = (log.attempts or 0) + 1
+        log.sent_at = now
+        log.last_error = None
+        log.summary = _summary(period)
+        result["sent"] += 1
+        if notice_type == NOTICE_RECONCILE:
+            _ensure_reconcile_row(
+                db, employee.id, period_key_value, message_id, start=start, end=end
+            )
+
+    db.commit()
+    return result

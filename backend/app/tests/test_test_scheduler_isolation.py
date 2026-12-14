@@ -60,6 +60,8 @@ REQUIRED_OFF = {
     "PERIOD_SCHEDULER_ENABLED": "考核周期调度",
     "NOTIFICATION_ENABLED": "IM 通知投递",
     "FEISHU_ATTENDANCE_SYNC_ENABLED": "飞书考勤每日同步（2026-12-04，后台线程 + 首轮真实取数）",
+    "ATTENDANCE_ANOMALY_NOTICE_ENABLED": "考勤异常次日提醒（2026-12-11，每 60 秒轮次）",
+    "ATTENDANCE_PERIOD_NOTICE_ENABLED": "考勤周期提醒（2026-12-14，每 60 秒检查触发点）",
 }
 
 

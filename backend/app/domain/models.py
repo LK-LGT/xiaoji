@@ -1451,6 +1451,7 @@ class AiPromptRow(Base):
 # ---------------------------------------------------------------------------
 
 from . import attendance_notice_models as _attendance_notice_models  # noqa: E402,F401
+from . import attendance_period_models as _attendance_period_models  # noqa: E402,F401
 from . import baidu_pan_models as _baidu_pan_models  # noqa: E402,F401
 from . import bot_models as _bot_models  # noqa: E402,F401
 from . import config_models as _config_models  # noqa: E402,F401

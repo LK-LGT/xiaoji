@@ -96,7 +96,15 @@ def _shift_label(record: AttendanceRecord) -> str | None:
 
 
 def collect_candidates(db: Session, work_date: date) -> list[NoticeCandidate]:
-    """在职员工 + 命中迟到/早退/缺卡的记录，按员工合并多班段。"""
+    """在职员工 + 命中迟到/早退/缺卡的记录，按员工合并多班段。
+
+    无排班部门（版房/直播/仓储/客服及其下级）不适用「迟到/早退」口径，
+    由周/月提醒按「有没有正常上下班」单独发，这里直接排除。
+    """
+    # 局部导入：period_notice 依赖本模块的 format_shift_time，顶层导入会成环。
+    from .attendance_period_notice import no_shift_department_ids
+
+    no_shift_ids = no_shift_department_ids(db)
     rows = db.execute(
         select(AttendanceRecord, Employee)
         .join(Employee, Employee.id == AttendanceRecord.employee_id)
@@ -108,6 +116,8 @@ def collect_candidates(db: Session, work_date: date) -> list[NoticeCandidate]:
 
     grouped: dict[str, tuple[Employee, list[NoticeEntry]]] = {}
     for record, employee in rows:
+        if no_shift_ids and str(employee.department_id or "") in no_shift_ids:
+            continue
         present = set(record.anomaly_types or [])
         types = tuple(value for value in _TYPE_ORDER if value in present)
         if not types:

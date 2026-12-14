@@ -649,6 +649,233 @@ def list_attendance_anomaly_notice_logs(
     }
 
 
+# ── 周期提醒：周卡 / 月卡 / 月度核对（2026-12-14）──────────────
+
+_PERIOD_KEY_RE = r"^(\d{4}-W\d{2}|\d{4}-\d{2})$"
+
+
+def _parse_period_key(value: str) -> str:
+    import re as _re
+
+    text = (value or "").strip()
+    if not _re.match(_PERIOD_KEY_RE, text):
+        raise HTTPException(status_code=400, detail=f"周期格式不正确：{value}")
+    if "-W" not in text:
+        month = int(text[5:7])
+        if not 1 <= month <= 12:
+            raise HTTPException(status_code=400, detail=f"周期格式不正确：{value}")
+    return text
+
+
+@router.get("/period-notice/status")
+def get_attendance_period_notice_status(
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """周期提醒调度器状态（HR / 管理员）。"""
+    _require_sync_permission(db, current_user)
+    from ...services.attendance_period_notice_scheduler import get_scheduler_status
+
+    return {"code": 0, "data": get_scheduler_status()}
+
+
+@router.get("/period-notice/logs")
+def list_attendance_period_notice_logs(
+    notice_type: str | None = Query(default=None, alias="noticeType"),
+    period_key: str | None = Query(default=None, alias="periodKey"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100, alias="pageSize"),
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """周期提醒逐人日志（HR / 管理员）。"""
+    _require_sync_permission(db, current_user)
+    from ...domain.attendance_period_models import AttendancePeriodNoticeLog
+    from ...services.attendance_anomaly_notice import to_local_naive
+
+    filters = []
+    if notice_type:
+        if notice_type not in ("weekly", "monthly", "reconcile"):
+            raise HTTPException(status_code=400, detail=f"未知提醒类型：{notice_type}")
+        filters.append(AttendancePeriodNoticeLog.notice_type == notice_type)
+    if period_key:
+        filters.append(
+            AttendancePeriodNoticeLog.period_key == _parse_period_key(period_key)
+        )
+
+    total = (
+        db.scalar(
+            select(func.count())
+            .select_from(AttendancePeriodNoticeLog)
+            .where(*filters)
+        )
+        or 0
+    )
+    rows = db.execute(
+        select(AttendancePeriodNoticeLog, Employee)
+        .join(Employee, Employee.id == AttendancePeriodNoticeLog.employee_id)
+        .where(*filters)
+        .order_by(
+            AttendancePeriodNoticeLog.period_key.desc(),
+            AttendancePeriodNoticeLog.id.desc(),
+        )
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+
+    items = []
+    for log, employee in rows:
+        sent_at = to_local_naive(log.sent_at)
+        summary = log.summary or {}
+        items.append(
+            {
+                "id": log.id,
+                "noticeType": log.notice_type,
+                "periodKey": log.period_key,
+                "periodStart": log.period_start.isoformat() if log.period_start else None,
+                "periodEnd": log.period_end.isoformat() if log.period_end else None,
+                "employeeId": log.employee_id,
+                "employeeName": employee.name,
+                "status": log.status,
+                "attempts": log.attempts,
+                "sentAt": sent_at.isoformat() if sent_at else None,
+                "lastError": log.last_error,
+                "absentDays": summary.get("absent_days"),
+                "totalDays": summary.get("total_days"),
+            }
+        )
+
+    return {
+        "code": 0,
+        "data": {"items": items, "total": total, "page": page, "pageSize": page_size},
+    }
+
+
+@router.get("/reconcile")
+def list_attendance_reconcile(
+    period_key: str = Query(alias="periodKey"),
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """月度考勤核对：状态汇总 + 名单（HR / 管理员）。"""
+    _require_sync_permission(db, current_user)
+    from ...domain.models import Department
+    from ...services.attendance_reconcile import list_reconciles, summarize
+
+    key = _parse_period_key(period_key)
+    rows = list_reconciles(db, key)
+    dept_ids = {row["department_id"] for row in rows if row["department_id"]}
+    dept_names: dict[str, str] = {}
+    if dept_ids:
+        dept_names = {
+            dept_id: name
+            for dept_id, name in db.execute(
+                select(Department.id, Department.name).where(Department.id.in_(dept_ids))
+            ).all()
+        }
+    items = [
+        {
+            "employeeId": row["employee_id"],
+            "employeeName": row["employee_name"],
+            "departmentName": dept_names.get(row["department_id"] or "", ""),
+            "status": row["status"],
+            "confirmedAt": row["confirmed_at"],
+            "remindSentAt": row["remind_sent_at"],
+            "lockedAt": row["locked_at"],
+            "disputeCount": row["dispute_count"],
+        }
+        for row in rows
+    ]
+
+    return {"code": 0, "data": {"periodKey": key, "summary": summarize(db, key), "items": items}}
+
+
+class _ReconcileActionBody(BaseModel):
+    periodKey: str
+
+
+@router.post("/reconcile/remind")
+def remind_attendance_reconcile(
+    body: _ReconcileActionBody,
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """手动催办（只催未确认的人；已催过的不重复发）。"""
+    _require_sync_permission(db, current_user)
+    from ...services.attendance_reconcile import run_reconcile_stage
+    from ...services.feishu_client import FeishuClient
+    from ...services.weekly_report_reminder import local_now
+
+    key = _parse_period_key(body.periodKey)
+    result = run_reconcile_stage(db, "remind", key, now=local_now(), client=FeishuClient())
+    return {"code": 0, "data": result}
+
+
+@router.post("/reconcile/lock")
+def lock_attendance_reconcile(
+    body: _ReconcileActionBody,
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """手动锁定（HR 明确要求才用；默认由调度器在截止 +3 天自动锁）。"""
+    _require_sync_permission(db, current_user)
+    from ...services.attendance_reconcile import run_reconcile_stage
+    from ...services.weekly_report_reminder import local_now
+
+    key = _parse_period_key(body.periodKey)
+    result = run_reconcile_stage(db, "lock", key, now=local_now(), client=None)
+    return {"code": 0, "data": result}
+
+
+@router.get("/reconcile/disputes")
+def list_attendance_reconcile_disputes(
+    period_key: str = Query(alias="periodKey"),
+    status: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200, alias="pageSize"),
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """异议列表（HR 处理用）。"""
+    _require_sync_permission(db, current_user)
+    from ...domain.attendance_period_models import AttendanceMonthDispute
+
+    key = _parse_period_key(period_key)
+    filters = [AttendanceMonthDispute.period_key == key]
+    if status:
+        if status not in ("pending", "handled", "rejected"):
+            raise HTTPException(status_code=400, detail=f"未知异议状态：{status}")
+        filters.append(AttendanceMonthDispute.status == status)
+
+    total = (
+        db.scalar(select(func.count()).select_from(AttendanceMonthDispute).where(*filters))
+        or 0
+    )
+    rows = db.execute(
+        select(AttendanceMonthDispute, Employee)
+        .join(Employee, Employee.id == AttendanceMonthDispute.employee_id)
+        .where(*filters)
+        .order_by(AttendanceMonthDispute.work_date, AttendanceMonthDispute.id)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    items = [
+        {
+            "id": dispute.id,
+            "employeeId": dispute.employee_id,
+            "employeeName": employee.name,
+            "workDate": dispute.work_date.isoformat(),
+            "reason": dispute.reason,
+            "note": dispute.note,
+            "source": dispute.source,
+            "status": dispute.status,
+            "handledAt": dispute.handled_at.isoformat() if dispute.handled_at else None,
+        }
+        for dispute, employee in rows
+    ]
+    return {"code": 0, "data": {"items": items, "total": total, "page": page, "pageSize": page_size}}
+
+
 @router.get("/anomaly-types")
 def list_anomaly_types(
     current_user: Employee = Depends(get_current_user),

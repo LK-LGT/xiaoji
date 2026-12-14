@@ -726,6 +726,15 @@ def _startup() -> None:
         start_attendance_anomaly_notice()
     except Exception:
         logging.getLogger(__name__).exception("启动考勤异常提醒失败")
+    try:
+        # ★ 考勤周期提醒（周 / 月 / 核对，2026-12-14）
+        # ⚠️ 默认关闭（``attendance_period_notice_enabled``）。
+        from .services.attendance_period_notice_scheduler import (
+            start as start_attendance_period_notice,
+        )
+        start_attendance_period_notice()
+    except Exception:
+        logging.getLogger(__name__).exception("启动考勤周期提醒失败")
 
 
 @app.on_event("shutdown")
@@ -828,6 +837,14 @@ def _shutdown() -> None:
         stop_attendance_anomaly_notice()
     except Exception:
         logging.getLogger(__name__).exception("停止考勤异常提醒失败")
+    try:
+        # ★ 考勤周期提醒（2026-12-14）
+        from .services.attendance_period_notice_scheduler import (
+            stop as stop_attendance_period_notice,
+        )
+        stop_attendance_period_notice()
+    except Exception:
+        logging.getLogger(__name__).exception("停止考勤周期提醒失败")
 
 
 # ---------------------------------------------------------------------------

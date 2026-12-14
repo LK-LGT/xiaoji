@@ -72,6 +72,11 @@ ACTION_ATTENDANCE_DISPUTE_CANCEL = "attendance_dispute_cancel"
 #: 考勤异议 —— 月度考勤卡底部表单直接提交
 ACTION_ATTENDANCE_DISPUTE_FORM = "attendance_dispute_form_submit"
 
+#: 月度考勤核对卡（2026-12-14）
+ACTION_ATTENDANCE_RECONCILE_CONFIRM = "attendance_reconcile_confirm"
+ACTION_ATTENDANCE_RECONCILE_DISPUTE = "attendance_reconcile_dispute"
+ACTION_ATTENDANCE_RECONCILE_DETAIL = "attendance_reconcile_detail"
+
 
 def build_qa_card(content: str) -> dict[str, Any]:
     """查询依据按纯文本展示，防止证据文本注入卡片链接或提及。"""
@@ -1925,6 +1930,251 @@ def build_attendance_anomaly_notice_card(
         title=f"考勤异常提醒 · {work_date}",
         elements=elements,
         header_template="orange",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 考勤周期提醒（周 / 月 / 核对，2026-12-14）
+# ---------------------------------------------------------------------------
+#
+# 这里只做「把已经算好的天列表排版」，不查库、不算规则 ——
+# 判定全在 ``attendance_period_notice``，卡片层保持纯函数。
+
+
+def _md_day(day: Any) -> str:
+    """``11/16 周一 09:18 → 19:20 迟到 18 分钟``（缺哪段就少哪段）。"""
+    work_date = day.work_date
+    parts = [f"{work_date.month:02d}/{work_date.day:02d}", str(day.weekday_label)]
+    times = str(getattr(day, "times", "") or "")
+    if times:
+        parts.append(times)
+    parts.append(str(day.label))
+    return " ".join(parts)
+
+
+def _md_range(start: Any, end: Any) -> str:
+    return f"{start.month:02d}/{start.day:02d} – {end.month:02d}/{end.day:02d}"
+
+
+def _md_totals(counts: dict[str, Any], *, no_shift: bool) -> str:
+    parts: list[str] = []
+    if not no_shift:
+        if counts.get("late"):
+            parts.append(f"迟到 {counts['late']} 次")
+        if counts.get("early_leave"):
+            parts.append(f"早退 {counts['early_leave']} 次")
+    if counts.get("missing"):
+        parts.append(f"缺卡 {counts['missing']} 天")
+    if counts.get("rest"):
+        parts.append(f"休息 {counts['rest']} 天")
+    return " · ".join(parts) if parts else "无异常"
+
+
+def _period_day_lines(absent_days: Any) -> list[str]:
+    return [f"- {_md_day(day)}" for day in absent_days]
+
+
+def _attendance_web_button(url: str) -> dict[str, Any] | None:
+    if not url:
+        return None
+    button = _button(
+        "查看我的考勤",
+        "attendance_period_notice_view",
+        {},
+        type="default",
+        url=url,
+        name="attendance_period_notice_web",
+    )
+    button["width"] = "fill"
+    return button
+
+
+def build_attendance_weekly_card(
+    *,
+    employee_name: str,
+    start: Any,
+    end: Any,
+    absent_days: Any,
+    counts: dict[str, Any],
+    no_shift: bool,
+    url: str = "",
+) -> dict[str, Any]:
+    """每周打卡记录：只列异常日；全正常时退化成一句「无异常」。"""
+    lines = [
+        f"{employee_name}，这是你上周（{_md_range(start, end)}）的打卡记录：",
+        "",
+    ]
+    if absent_days:
+        lines.extend(_period_day_lines(absent_days))
+        lines += ["", f"合计：{_md_totals(counts, no_shift=no_shift)}"]
+        if counts.get("rest"):
+            lines.append("免打卡日不需要补卡。")
+        lines.append("有出入请在飞书补卡，或直接回我说明。")
+    else:
+        lines.append("上周考勤无异常，辛苦了。")
+
+    elements = [_markdown("\n".join(lines))]
+    web = _attendance_web_button(url)
+    if web is not None:
+        elements.append(web)
+    return build_card(
+        title=f"上周打卡记录 · {_md_range(start, end)}",
+        elements=elements,
+        header_template="turquoise",
+    )
+
+
+def build_attendance_monthly_card(
+    *,
+    employee_name: str,
+    start: Any,
+    end: Any,
+    absent_days: Any,
+    counts: dict[str, Any],
+    no_shift: bool,
+    url: str = "",
+) -> dict[str, Any]:
+    """月度考勤（1–27 号）：异常日**全部列出**，不截断。"""
+    lines = [f"{employee_name}，这是你本期（{_md_range(start, end)}）的考勤：", ""]
+    if absent_days:
+        lines.extend(_period_day_lines(absent_days))
+        lines += ["", f"合计：{_md_totals(counts, no_shift=no_shift)}"]
+        lines.append("月底前还能补卡；次月 2 号会发核对卡，以核对结果为准。")
+    else:
+        lines.append("本月考勤无异常。")
+        lines.append("次月 2 号会发核对卡，确认后即锁定。")
+
+    elements = [_markdown("\n".join(lines))]
+    web = _attendance_web_button(url)
+    if web is not None:
+        elements.append(web)
+    return build_card(
+        title=f"本月考勤 · {_md_range(start, end)}",
+        elements=elements,
+        header_template="orange",
+    )
+
+
+def build_attendance_reconcile_card(
+    *,
+    employee_name: str,
+    period_label: str,
+    absent_days: Any,
+    counts: dict[str, Any],
+    no_shift: bool,
+    employee_id: str,
+    period_key: str,
+    url: str = "",
+) -> dict[str, Any]:
+    """月度核对卡：确认无误 / 有异议 / 查看明细（``url`` 为空不渲染明细）。"""
+    lines = [f"{employee_name}，{period_label}考勤已生成：", ""]
+    if absent_days:
+        lines.extend(_period_day_lines(absent_days))
+        lines += ["", f"合计：{_md_totals(counts, no_shift=no_shift)}"]
+    else:
+        lines.append("- 本月无异常")
+
+    lines += [
+        "",
+        "确认无误后本月考勤将锁定；有异议请点「有异议」，",
+        "在对话里说明是哪几天、什么原因（例如「11/1 我是休息」）。",
+    ]
+
+    payload = {"employee_id": employee_id, "period_key": period_key}
+    confirm = _button(
+        "确认无误",
+        ACTION_ATTENDANCE_RECONCILE_CONFIRM,
+        payload,
+        name="attendance_reconcile_confirm",
+    )
+    confirm["width"] = "fill"
+    dispute = _button(
+        "有异议",
+        ACTION_ATTENDANCE_RECONCILE_DISPUTE,
+        payload,
+        type="default",
+        name="attendance_reconcile_dispute",
+    )
+    dispute["width"] = "fill"
+
+    elements = [_markdown("\n".join(lines)), confirm, dispute]
+    if url:
+        detail = _button(
+            "查看明细",
+            ACTION_ATTENDANCE_RECONCILE_DETAIL,
+            payload,
+            type="default",
+            url=url,
+            name="attendance_reconcile_detail",
+        )
+        detail["width"] = "fill"
+        elements.append(detail)
+
+    return build_card(
+        title=f"{period_label}考勤核对",
+        elements=elements,
+        header_template="blue",
+    )
+
+
+def build_attendance_reconcile_result_card(
+    *, period_label: str, status: str
+) -> dict[str, Any]:
+    """核对动作的回执（确认 / 异议 / 锁定）。"""
+    if status == "confirmed":
+        content = f"{period_label}考勤已确认，感谢反馈。"
+        template = "green"
+    elif status == "disputed":
+        content = f"{period_label}考勤异议已收到，HR 核实后会在这里回复你。"
+        template = "orange"
+    elif status == "locked":
+        content = f"{period_label}考勤已按系统结果锁定。如有出入，请联系 HR。"
+        template = "grey"
+    else:
+        content = f"{period_label}考勤核对状态已更新。"
+        template = "blue"
+    return build_card(
+        title=f"{period_label}考勤核对",
+        elements=[_markdown(content)],
+        header_template=template,
+    )
+
+
+def build_attendance_reconcile_remind_card(
+    *,
+    employee_name: str,
+    period_label: str,
+    absent_days: Any,
+    counts: dict[str, Any],
+    employee_id: str,
+    period_key: str,
+) -> dict[str, Any]:
+    """截止日催办：只催一次，逾期 3 天将按系统结果锁定。"""
+    lines = [
+        f"{employee_name}，{period_label}考勤**还没确认**。",
+        "",
+    ]
+    if absent_days:
+        lines.extend(_period_day_lines(absent_days))
+        lines.append("")
+        lines.append(f"合计：{_md_totals(counts, no_shift=False)}")
+        lines.append("")
+    lines += [
+        "如无异议请点「确认无误」；",
+        "逾期未确认将按系统结果锁定，之后只能联系 HR 调整。",
+    ]
+    payload = {"employee_id": employee_id, "period_key": period_key}
+    confirm = _button(
+        "确认无误",
+        ACTION_ATTENDANCE_RECONCILE_CONFIRM,
+        payload,
+        name="attendance_reconcile_remind_confirm",
+    )
+    confirm["width"] = "fill"
+    return build_card(
+        title=f"{period_label}考勤核对 · 待确认",
+        elements=[_markdown("\n".join(lines)), confirm],
+        header_template="red",
     )
 
 

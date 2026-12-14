@@ -552,6 +552,38 @@ class Settings(BaseSettings):
     #: 卡片「查看我的考勤」链接前缀；为空回退 weekly_report_web_base_url。
     attendance_anomaly_notice_web_base_url: str = ""
 
+    # ─────────────────────────────────────────────────────────────
+    # ★ 考勤周期提醒：周报 / 月报 / 月度核对（2026-12-14）
+    #
+    # 口径（全部北京时间）：
+    #   周一 10:00   推上周异常
+    #   28 号 10:00  推当月 1–27 号异常
+    #   次月 2 号    推上月整月核对卡（员工可确认/异议）
+    #   截止日 10:00 对未确认者催办一次
+    #   截止 +3 天   仍未确认者锁定
+    #
+    # ⚠️ **默认关闭** —— 会主动私聊全体员工。
+    # ─────────────────────────────────────────────────────────────
+    attendance_period_notice_enabled: bool = False
+    attendance_period_notice_hour: int = 10
+    #: 0=周一 … 6=周日
+    attendance_weekly_notice_weekday: int = 0
+    attendance_monthly_notice_day: int = 28
+    #: 月报只覆盖 1 号到这一天（28 号发，留 3 天给月底补卡）
+    attendance_monthly_notice_end_day: int = 27
+    #: 次月几号发上月考勤核对卡
+    attendance_reconcile_notice_day: int = 2
+    #: 核对截止日：过了这一天仍未确认 → 催办
+    attendance_reconcile_deadline_day: int = 5
+    #: 催办后再过几天仍未确认 → 锁定
+    attendance_reconcile_lock_after_days: int = 3
+    #: 没有排班的部门（按部门名，逗号分隔，**包含全部下级部门**）。
+    #: 这些部门只判「正常/缺卡」，不判迟到早退，且停发每日异常提醒。
+    attendance_no_shift_departments: str = "版房,直播部,仓储部,客服部"
+    #: 服务宕机后最多补跑几天
+    attendance_period_notice_catchup_days: int = 2
+    attendance_period_notice_max_attempts: int = 3
+
     @model_validator(mode="after")
     def _validate_auth_secret(self):
         """启动即校验认证密钥，避免弱密钥静默上线。"""
