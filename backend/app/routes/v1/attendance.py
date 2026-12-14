@@ -541,6 +541,114 @@ def get_attendance_scheduler_status(
     return {"code": 0, "data": get_scheduler_status()}
 
 
+_NOTICE_LOG_STATUSES = {
+    "pending",
+    "sending",
+    "sent",
+    "failed",
+    "skipped_no_open_id",
+    "skipped_corrected",
+}
+
+
+@router.get("/anomaly-notice/status")
+def get_attendance_anomaly_notice_status(
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """考勤异常次日提醒调度器状态（HR / 管理员）。"""
+    _require_sync_permission(db, current_user)
+    from ...services.attendance_anomaly_notice_scheduler import get_scheduler_status
+
+    return {"code": 0, "data": get_scheduler_status()}
+
+
+@router.get("/anomaly-notice/logs")
+def list_attendance_anomaly_notice_logs(
+    work_date: str | None = Query(default=None, alias="workDate"),
+    status: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100, alias="pageSize"),
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """考勤异常提醒逐人日志（HR / 管理员）。"""
+    _require_sync_permission(db, current_user)
+    from ...domain.attendance_notice_models import AttendanceAnomalyNoticeLog
+    from ...services.attendance_anomaly_notice import to_local_naive
+
+    filters = []
+    if work_date:
+        filters.append(
+            AttendanceAnomalyNoticeLog.work_date
+            == _parse_date(work_date, "workDate")
+        )
+    if status:
+        if status not in _NOTICE_LOG_STATUSES:
+            raise HTTPException(status_code=400, detail=f"未知状态：{status}")
+        filters.append(AttendanceAnomalyNoticeLog.status == status)
+
+    total = (
+        db.scalar(
+            select(func.count())
+            .select_from(AttendanceAnomalyNoticeLog)
+            .where(*filters)
+        )
+        or 0
+    )
+    rows = db.execute(
+        select(AttendanceAnomalyNoticeLog, Employee)
+        .join(Employee, Employee.id == AttendanceAnomalyNoticeLog.employee_id)
+        .where(*filters)
+        .order_by(
+            AttendanceAnomalyNoticeLog.work_date.desc(),
+            AttendanceAnomalyNoticeLog.id.desc(),
+        )
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+
+    dept_ids = {employee.department_id for _, employee in rows if employee.department_id}
+    dept_names: dict[str, str] = {}
+    if dept_ids:
+        dept_names = {
+            dept_id: name
+            for dept_id, name in db.execute(
+                select(Department.id, Department.name).where(
+                    Department.id.in_(dept_ids)
+                )
+            ).all()
+        }
+
+    items = []
+    for log, employee in rows:
+        sent_at = to_local_naive(log.sent_at)
+        items.append(
+            {
+                "id": log.id,
+                "workDate": log.work_date.isoformat(),
+                "employeeId": log.employee_id,
+                "employeeName": employee.name,
+                "departmentName": dept_names.get(employee.department_id or "", ""),
+                "status": log.status,
+                "attempts": log.attempts,
+                "sentAt": sent_at.isoformat() if sent_at else None,
+                "lastError": log.last_error,
+                "anomalyDetail": list(log.anomaly_detail or []),
+            }
+        )
+
+    return {
+        "code": 0,
+        "data": {
+            "items": items,
+            "total": total,
+            "page": page,
+            "pageSize": page_size,
+        },
+    }
+
+
 @router.get("/anomaly-types")
 def list_anomaly_types(
     current_user: Employee = Depends(get_current_user),

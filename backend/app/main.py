@@ -717,6 +717,15 @@ def _startup() -> None:
         start_weekly_report_reminder()
     except Exception:
         logging.getLogger(__name__).exception("启动员工周报提醒失败")
+    try:
+        # ★ 考勤异常次日提醒（2026-12-11）
+        # ⚠️ 默认关闭（``attendance_anomaly_notice_enabled``）。
+        from .services.attendance_anomaly_notice_scheduler import (
+            start as start_attendance_anomaly_notice,
+        )
+        start_attendance_anomaly_notice()
+    except Exception:
+        logging.getLogger(__name__).exception("启动考勤异常提醒失败")
 
 
 @app.on_event("shutdown")
@@ -811,6 +820,14 @@ def _shutdown() -> None:
         stop_weekly_report_reminder()
     except Exception:
         logging.getLogger(__name__).exception("停止员工周报提醒失败")
+    try:
+        # ★ 考勤异常次日提醒（2026-12-11）
+        from .services.attendance_anomaly_notice_scheduler import (
+            stop as stop_attendance_anomaly_notice,
+        )
+        stop_attendance_anomaly_notice()
+    except Exception:
+        logging.getLogger(__name__).exception("停止考勤异常提醒失败")
 
 
 # ---------------------------------------------------------------------------

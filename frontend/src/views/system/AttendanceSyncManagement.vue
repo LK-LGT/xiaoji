@@ -197,6 +197,109 @@
         <el-descriptions-item label="上次完成">{{ formatDateTime(status.lastFinishedAt) }}</el-descriptions-item>
       </el-descriptions>
     </div>
+
+    <div class="section-card mt16">
+      <div class="section-header">
+        <div>
+          <h2>异常提醒</h2>
+          <p>
+            每天 10:00 给前一天有迟到、早退、缺卡的员工发飞书私聊；同一员工同一天只发一次，已补卡的不发。
+          </p>
+        </div>
+        <el-button :icon="Refresh" :loading="noticeLoading" @click="loadNotice">刷新</el-button>
+      </div>
+
+      <el-alert
+        v-if="noticeError"
+        type="error"
+        show-icon
+        :closable="false"
+        title="异常提醒数据读取失败"
+        :description="noticeError"
+        class="mt16"
+      />
+
+      <div class="metric-grid mt16">
+        <div class="metric" :class="noticeStatus?.enabled ? 'success' : 'warning'">
+          <span>提醒开关</span>
+          <strong>{{ noticeStatus?.enabled ? '已启用' : '未启用' }}</strong>
+          <small>配置改动需重启后端</small>
+        </div>
+        <div class="metric" :class="noticeStatus?.running ? 'success' : 'warning'">
+          <span>调度线程</span>
+          <strong>{{ noticeStatus?.running ? '运行中' : '未运行' }}</strong>
+          <small>每天 {{ noticeScheduleText }}</small>
+        </div>
+        <div class="metric">
+          <span>上次执行</span>
+          <strong>{{ formatDateTime(noticeStatus?.lastFinishedAt) }}</strong>
+          <small>结果：{{ noticeLastResultText }}</small>
+        </div>
+        <div class="metric" :class="(noticeStatus?.consecutiveFailures ?? 0) > 0 ? 'danger' : ''">
+          <span>连续失败</span>
+          <strong>{{ noticeStatus?.consecutiveFailures ?? 0 }}</strong>
+          <small>
+            上次异常日 {{ noticeStatus?.lastWorkDate ?? '—' }} · 发送
+            {{ noticeStatus?.lastSummary?.sent ?? 0 }} 人
+          </small>
+        </div>
+      </div>
+
+      <div class="toolbar notice-toolbar mt16">
+        <el-date-picker
+          v-model="noticeDate"
+          type="date"
+          value-format="YYYY-MM-DD"
+          placeholder="异常日期"
+          clearable
+          style="max-width: 180px"
+        />
+        <el-select
+          v-model="noticeStatusFilter"
+          placeholder="全部状态"
+          clearable
+          style="max-width: 200px"
+        >
+          <el-option
+            v-for="item in noticeStatusOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+        <el-button type="primary" @click="searchNotice">查询</el-button>
+      </div>
+
+      <el-table :data="noticeLogs" v-loading="noticeLoading" class="mt16" empty-text="暂无推送记录">
+        <el-table-column prop="workDate" label="异常日期" width="120" />
+        <el-table-column prop="employeeName" label="员工" width="120" />
+        <el-table-column prop="departmentName" label="部门" width="140" />
+        <el-table-column label="异常" min-width="220">
+          <template #default="{ row }">{{ formatAnomalyDetail(row.anomalyDetail) }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="150">
+          <template #default="{ row }">
+            <el-tag :type="noticeStatusTag(row.status)">{{ noticeStatusLabel(row.status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="attempts" label="尝试" width="70" />
+        <el-table-column label="发送时间" width="170">
+          <template #default="{ row }">{{ formatDateTime(row.sentAt) }}</template>
+        </el-table-column>
+        <el-table-column prop="lastError" label="失败原因" min-width="180" show-overflow-tooltip />
+      </el-table>
+
+      <el-pagination
+        v-model:current-page="noticePage"
+        v-model:page-size="noticePageSize"
+        :total="noticeTotal"
+        :page-sizes="[20, 50, 100]"
+        layout="total, sizes, prev, pager, next"
+        class="mt16"
+        @current-change="loadNotice"
+        @size-change="searchNotice"
+      />
+    </div>
   </section>
 </template>
 
@@ -207,8 +310,12 @@ import { Refresh } from '@element-plus/icons-vue'
 import {
   ATTENDANCE_ANOMALY_LABELS,
   ATTENDANCE_ANOMALY_TYPES,
+  fetchAttendanceNoticeLogs,
+  fetchAttendanceNoticeStatus,
   fetchAttendanceSchedulerStatus,
   triggerAttendanceSync,
+  type AttendanceNoticeLogItem,
+  type AttendanceNoticeStatus,
   type AttendanceSchedulerStatus,
   type AttendanceSyncResult,
 } from '@/api/attendance'
@@ -224,6 +331,50 @@ const result = ref<AttendanceSyncResult | null>(null)
 const range = ref<[string, string]>(defaultRange())
 
 const anomalyTypes = ATTENDANCE_ANOMALY_TYPES
+
+const noticeStatus = ref<AttendanceNoticeStatus | null>(null)
+const noticeLogs = ref<AttendanceNoticeLogItem[]>([])
+const noticeTotal = ref(0)
+const noticePage = ref(1)
+const noticePageSize = ref(20)
+const noticeDate = ref<string | null>('')
+const noticeStatusFilter = ref<string | null>('')
+const noticeLoading = ref(false)
+const noticeError = ref('')
+
+const noticeStatusOptions = [
+  { value: 'sent', label: '已发送' },
+  { value: 'failed', label: '失败' },
+  { value: 'skipped_no_open_id', label: '跳过（未绑定飞书）' },
+  { value: 'skipped_corrected', label: '跳过（已补卡）' },
+]
+
+const NOTICE_STATUS_LABELS: Record<string, string> = {
+  pending: '待发送',
+  sending: '发送中',
+  sent: '已发送',
+  failed: '失败',
+  skipped_no_open_id: '跳过（未绑定飞书）',
+  skipped_corrected: '跳过（已补卡）',
+}
+
+const noticeScheduleText = computed(() => {
+  const hour = String(noticeStatus.value?.hour ?? 10).padStart(2, '0')
+  const minute = String(noticeStatus.value?.minute ?? 0).padStart(2, '0')
+  return `${hour}:${minute}`
+})
+
+const noticeLastResultText = computed(() => {
+  const value = noticeStatus.value?.lastResult
+  if (!value) return '暂无'
+  const labels: Record<string, string> = {
+    sent: '已发送',
+    skipped: '当天无异常',
+    error: '失败',
+    skipped_locked: '跳过（其他实例执行中）',
+  }
+  return labels[value] ?? value
+})
 
 const rangeDays = computed(() => {
   if (!range.value || range.value.length !== 2) return 0
@@ -320,6 +471,62 @@ function anomalyLabel(type: string) {
   return ATTENDANCE_ANOMALY_LABELS[type as keyof typeof ATTENDANCE_ANOMALY_LABELS] ?? type
 }
 
+async function loadNotice() {
+  noticeLoading.value = true
+  noticeError.value = ''
+  try {
+    const [statusData, logsData] = await Promise.all([
+      fetchAttendanceNoticeStatus(),
+      fetchAttendanceNoticeLogs({
+        workDate: noticeDate.value || undefined,
+        status: noticeStatusFilter.value || undefined,
+        page: noticePage.value,
+        pageSize: noticePageSize.value,
+      }),
+    ])
+    noticeStatus.value = statusData
+    noticeLogs.value = logsData.items
+    noticeTotal.value = logsData.total
+  } catch (err) {
+    noticeError.value = err instanceof Error ? err.message : '异常提醒数据读取失败'
+  } finally {
+    noticeLoading.value = false
+  }
+}
+
+function searchNotice() {
+  noticePage.value = 1
+  void loadNotice()
+}
+
+function noticeStatusLabel(status: string) {
+  return NOTICE_STATUS_LABELS[status] ?? status
+}
+
+function noticeStatusTag(status: string): 'success' | 'warning' | 'danger' | 'info' {
+  if (status === 'sent') return 'success'
+  if (status === 'failed') return 'danger'
+  if (status === 'pending' || status === 'sending') return 'warning'
+  return 'info'
+}
+
+function formatAnomalyDetail(detail: AttendanceNoticeLogItem['anomalyDetail']) {
+  if (!detail?.length) return '—'
+  return detail
+    .map((entry) => {
+      const label = entry.taskShiftType === 1 ? '加班班段' : `班段 ${entry.shiftSeq + 1}`
+      const shift = entry.shift ? `（${entry.shift}）` : ''
+      const types = entry.types
+        .map(
+          (type) =>
+            ATTENDANCE_ANOMALY_LABELS[type as keyof typeof ATTENDANCE_ANOMALY_LABELS] ?? type,
+        )
+        .join('、')
+      return `${label}${shift}：${types}`
+    })
+    .join('；')
+}
+
 function disableFutureDate(time: Date) {
   const today = new Date()
   today.setHours(23, 59, 59, 999)
@@ -353,11 +560,19 @@ function daysBetween(start: string, end: string) {
   return Math.round(diff / 86_400_000) + 1
 }
 
-onMounted(loadStatus)
+onMounted(() => {
+  loadStatus()
+  loadNotice()
+})
 </script>
 
 <style scoped>
 .sync-toolbar {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.notice-toolbar {
   align-items: center;
   flex-wrap: wrap;
 }

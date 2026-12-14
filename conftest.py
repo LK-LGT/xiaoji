@@ -117,6 +117,9 @@ _TEST_SCHEDULER_OFF = {
     # ★ 员工周报提醒调度器（2026-12-10，Task 8）
     #    ⚠️ 后台线程会每 60 秒读真实库；到点窗口内可能真发飞书卡 ⇒ 必须关。
     "WEEKLY_REPORT_REMINDER_SCHEDULER_ENABLED": "false",
+    # ★ 考勤异常次日提醒（2026-12-11）
+    #    ⚠️ 后台线程会每 60 秒读真实库；10:00 后可能真发飞书私聊 ⇒ 必须关。
+    "ATTENDANCE_ANOMALY_NOTICE_ENABLED": "false",
 }
 for _key, _value in _TEST_SCHEDULER_OFF.items():
     # ⚠️ 用直接赋值，不用 setdefault ——

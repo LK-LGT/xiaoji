@@ -537,6 +537,21 @@ class Settings(BaseSettings):
     #: 业务开关仍是 ``weekly_report_reminder_config.enabled``（线程每轮热读）。
     weekly_report_reminder_scheduler_enabled: bool = True
 
+    # ─────────────────────────────────────────────────────────────
+    # ★ 考勤异常次日提醒（2026-12-11）
+    #
+    # ⚠️ **默认关闭** —— 会主动给员工发飞书私聊，必须业务确认后开启。
+    # 只提醒迟到/早退/缺卡；请假/外勤/加班不提醒。
+    # ─────────────────────────────────────────────────────────────
+    attendance_anomaly_notice_enabled: bool = False
+    attendance_anomaly_notice_hour: int = 10
+    attendance_anomaly_notice_minute: int = 0
+    #: 服务宕机后最多补跑几天；更早的日期只记 skipped 批次，不再打扰员工。
+    attendance_anomaly_notice_catchup_days: int = 2
+    attendance_anomaly_notice_max_attempts: int = 3
+    #: 卡片「查看我的考勤」链接前缀；为空回退 weekly_report_web_base_url。
+    attendance_anomaly_notice_web_base_url: str = ""
+
     @model_validator(mode="after")
     def _validate_auth_secret(self):
         """启动即校验认证密钥，避免弱密钥静默上线。"""

@@ -61,3 +61,12 @@ test('路由与菜单都挂了考勤同步页，并复用 HR/管理员权限位'
   assert.match(workspaces, /label: '考勤同步'/)
   assert.match(workspaces, /\/system\/attendance-sync/)
 })
+
+test('考勤异常提醒区块调用状态与日志两个后端接口', () => {
+  assert.match(api, /'\/attendance\/anomaly-notice\/status'/)
+  assert.match(api, /'\/attendance\/anomaly-notice\/logs'/)
+  assert.match(view, /fetchAttendanceNoticeStatus/)
+  assert.match(view, /fetchAttendanceNoticeLogs/)
+  assert.match(view, /异常提醒/)
+  assert.match(view, /skipped_corrected/)
+})

@@ -365,3 +365,93 @@ export async function fetchVisibleAttendanceRecords(params: {
     },
   )
 }
+
+// ---------------------------------------------------------------------------
+// 考勤异常次日提醒（2026-12-11）
+// ---------------------------------------------------------------------------
+
+export type AttendanceNoticeStatusValue =
+  | 'pending'
+  | 'sending'
+  | 'sent'
+  | 'failed'
+  | 'skipped_no_open_id'
+  | 'skipped_corrected'
+
+export interface AttendanceNoticeStatus {
+  enabled: boolean
+  running: boolean
+  hour: number
+  minute: number
+  catchupDays: number
+  maxAttempts: number
+  started: boolean
+  lastRunAt: string | null
+  lastFinishedAt: string | null
+  lastResult: string | null
+  lastError: string
+  lastWorkDate: string | null
+  lastSummary: {
+    candidates?: number
+    sent?: number
+    failed?: number
+    skipped?: number
+  }
+  consecutiveFailures: number
+  runCount: number
+  skipCount: number
+}
+
+export interface AttendanceNoticeAnomalyEntry {
+  shiftSeq: number
+  taskShiftType: number
+  shift: string | null
+  types: string[]
+}
+
+export interface AttendanceNoticeLogItem {
+  id: number
+  workDate: string
+  employeeId: string
+  employeeName: string
+  departmentName: string
+  status: AttendanceNoticeStatusValue
+  attempts: number
+  sentAt: string | null
+  lastError: string | null
+  anomalyDetail: AttendanceNoticeAnomalyEntry[]
+}
+
+export interface AttendanceNoticeLogs {
+  items: AttendanceNoticeLogItem[]
+  total: number
+  page: number
+  pageSize: number
+}
+
+export async function fetchAttendanceNoticeStatus() {
+  return http.get<AttendanceNoticeStatus, AttendanceNoticeStatus>(
+    '/attendance/anomaly-notice/status',
+  )
+}
+
+export async function fetchAttendanceNoticeLogs(
+  params: {
+    workDate?: string
+    status?: string
+    page?: number
+    pageSize?: number
+  } = {},
+) {
+  return http.get<AttendanceNoticeLogs, AttendanceNoticeLogs>(
+    '/attendance/anomaly-notice/logs',
+    {
+      params: {
+        workDate: params.workDate || undefined,
+        status: params.status || undefined,
+        page: params.page ?? 1,
+        pageSize: params.pageSize ?? 20,
+      },
+    },
+  )
+}

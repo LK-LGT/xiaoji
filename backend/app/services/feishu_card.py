@@ -1876,6 +1876,58 @@ def build_weekly_report_reminder_card(
     )
 
 
+_ATTENDANCE_NOTICE_LABELS = {
+    "late": "迟到",
+    "early_leave": "早退",
+    "missing_punch": "缺卡",
+}
+
+
+def build_attendance_anomaly_notice_card(
+    *,
+    work_date: str,
+    entries: list[dict[str, Any]],
+    url: str = "",
+) -> dict[str, Any]:
+    """考勤异常次日提醒卡；``url`` 为空时不发链接按钮。"""
+    lines = [f"系统检测到你 **{work_date}** 的考勤有以下异常：", ""]
+    for entry in entries:
+        shift_seq = int(entry.get("shiftSeq") or 0)
+        task_shift_type = int(entry.get("taskShiftType") or 0)
+        label = "加班班段" if task_shift_type == 1 else f"班段 {shift_seq + 1}"
+        shift = entry.get("shift")
+        if shift:
+            label += f"（{shift}）"
+        types = "、".join(
+            _ATTENDANCE_NOTICE_LABELS.get(str(value), str(value))
+            for value in (entry.get("types") or [])
+        )
+        lines.append(f"- {label}：{types}")
+    lines += [
+        "",
+        "如已补卡或已提交审批，请忽略本条提醒；如尚未处理，请及时在飞书补卡。",
+    ]
+
+    elements: list[dict[str, Any]] = [_markdown("\n".join(lines))]
+    if url:
+        button = _button(
+            "查看我的考勤",
+            "attendance_anomaly_notice_view",
+            {},
+            type="default",
+            url=url,
+            name="attendance_notice_web",
+        )
+        button["width"] = "fill"
+        elements.append(button)
+
+    return build_card(
+        title=f"考勤异常提醒 · {work_date}",
+        elements=elements,
+        header_template="orange",
+    )
+
+
 def build_weekly_report_digest_card(
     *,
     week_key: str,
