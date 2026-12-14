@@ -803,11 +803,10 @@ def remind_attendance_reconcile(
     """手动催办（只催未确认的人；已催过的不重复发）。"""
     _require_sync_permission(db, current_user)
     from ...services.attendance_reconcile import run_reconcile_stage
-    from ...services.feishu_client import FeishuClient
     from ...services.weekly_report_reminder import local_now
 
     key = _parse_period_key(body.periodKey)
-    result = run_reconcile_stage(db, "remind", key, now=local_now(), client=FeishuClient())
+    result = run_reconcile_stage(db, "remind", key, now=local_now(), client=_build_client())
     return {"code": 0, "data": result}
 
 

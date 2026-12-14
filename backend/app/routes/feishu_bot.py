@@ -722,6 +722,15 @@ def _handle_attendance_reconcile_action(
                 ),
             )
             return {"code": 0, "message": "已确认过"}
+        if status == "locked":
+            feishu_bot.send_card(
+                client,
+                receive_id=open_id,
+                card=feishu_card.build_attendance_reconcile_result_card(
+                    period_label=period_label, status="locked"
+                ),
+            )
+            return {"code": 0, "message": "核对已锁定"}
         feishu_bot.send_card(
             client,
             receive_id=open_id,
@@ -2639,9 +2648,9 @@ async def _handle_card_action(
     if session.last_message_id and generation != session.last_message_id:
         return {"code": 0, "message": "卡片已失效，请使用最新卡片"}
 
-    # ── 考勤异议（2026-12-05）─────────────────────────────────
-    # 确认后先只把会话标记成已受理；正式落库在
-    # ``attendance_month_dispute``（迁移 0052，随月度考勤模块一起上）。
+    # ── 考勤异议（2026-12-05，2026-12-14 起真正落库）───────────
+    # 确认后把会话标记成已受理，并经 `_persist_chat_dispute` 写入
+    # `attendance_month_dispute`（迁移 0057）。
     if action_name == feishu_card.ACTION_ATTENDANCE_DISPUTE_CANCEL:
         session.state = feishu_bot.STATE_IDLE
         session.intent = feishu_bot.INTENT_NONE

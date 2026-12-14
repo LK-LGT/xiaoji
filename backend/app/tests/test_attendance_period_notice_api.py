@@ -246,3 +246,38 @@ def test_disputes_list(client, db):
     assert data["total"] == 1
     assert data["items"][0]["workDate"] == "2026-11-07"
     assert data["items"][0]["source"] == "chat"
+
+
+def test_reconcile_manual_remind_uses_configured_client(client, db, monkeypatch):
+    """手动催办必须走 _build_client（曾直接 FeishuClient()，缺参数必 500）。"""
+    from backend.app.routes.v1 import attendance as attendance_routes
+
+    employee = db.get(Employee, "E_EMP")
+    employee.feishu_open_id = "ou_emp"
+    db.add(
+        AttendanceMonthReconcile(
+            employee_id="E_EMP", period_key="2026-11", status="pending"
+        )
+    )
+    db.commit()
+
+    class FakeClient:
+        def __init__(self) -> None:
+            self.sent: list[tuple[str, object]] = []
+
+        def send_card_message(self, open_id, card):
+            self.sent.append((open_id, card))
+            return {"message_id": "m1"}
+
+    fake = FakeClient()
+    monkeypatch.setattr(attendance_routes, "_build_client", lambda: fake)
+
+    resp = client.post(
+        "/v1/attendance/reconcile/remind",
+        json={"periodKey": "2026-11"},
+        headers=auth("E_HR"),
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["data"]["sent"] == 1
+    assert fake.sent[0][0] == "ou_emp"

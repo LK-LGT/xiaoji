@@ -147,33 +147,44 @@ def start_of_month(day: date) -> date:
 
 
 def _already_sent(db, job: PlannedJob) -> bool:
-    """该周期已经有过成功记录就不再排（人工补发走运营接口）。"""
-    stmt = (
-        select(AttendancePeriodNoticeLog.id)
-        .where(
-            AttendancePeriodNoticeLog.notice_type == job.notice_type,
-            AttendancePeriodNoticeLog.period_key == job.period_key,
-            AttendancePeriodNoticeLog.status == "sent",
-        )
-        .limit(1)
+    """该周期已全部发完才不再排；有人失败且未达重试上限时仍要排。"""
+    base = (
+        AttendancePeriodNoticeLog.notice_type == job.notice_type,
+        AttendancePeriodNoticeLog.period_key == job.period_key,
     )
-    return db.scalar(stmt) is not None
+    has_sent = db.scalar(
+        select(AttendancePeriodNoticeLog.id).where(
+            *base, AttendancePeriodNoticeLog.status == "sent"
+        ).limit(1)
+    )
+    if has_sent is None:
+        return False
+    max_attempts = int(settings.attendance_period_notice_max_attempts)
+    retryable = db.scalar(
+        select(AttendancePeriodNoticeLog.id).where(
+            *base,
+            AttendancePeriodNoticeLog.status.in_(("pending", "failed")),
+            AttendancePeriodNoticeLog.attempts < max_attempts,
+        ).limit(1)
+    )
+    return retryable is None
 
 
-def _needs_reconcile_stage(db, notice_type: str) -> bool:
-    """催办/锁定任务只看核对表里还有没有人待处理，避免空跑。"""
+def _needs_reconcile_stage(db, job: PlannedJob) -> bool:
+    """催办/锁定任务只看该周期核对表里还有没有人待处理，避免空跑。"""
     from ..domain.attendance_period_models import AttendanceMonthReconcile
 
-    if notice_type == NOTICE_REMIND:
-        statuses = ("pending", "disputed")
+    base = (AttendanceMonthReconcile.period_key == job.period_key,)
+    if job.notice_type == NOTICE_REMIND:
         stmt = select(AttendanceMonthReconcile.id).where(
-            AttendanceMonthReconcile.status.in_(statuses),
+            *base,
+            AttendanceMonthReconcile.status.in_(("pending", "disputed")),
             AttendanceMonthReconcile.remind_sent_at.is_(None),
         )
     else:
-        statuses = ("pending", "disputed", "reminded")
         stmt = select(AttendanceMonthReconcile.id).where(
-            AttendanceMonthReconcile.status.in_(statuses)
+            *base,
+            AttendanceMonthReconcile.status.in_(("pending", "disputed", "reminded")),
         )
     return db.scalar(stmt.limit(1)) is not None
 
@@ -195,7 +206,7 @@ def due_jobs(now: datetime, *, db=None) -> list[PlannedJob]:
             job
             for job in jobs
             if job.notice_type not in (NOTICE_REMIND, NOTICE_LOCK)
-            or _needs_reconcile_stage(db, job.notice_type)
+            or _needs_reconcile_stage(db, job)
         ]
     jobs.sort(key=lambda job: (job.start, job.notice_type))
     return jobs

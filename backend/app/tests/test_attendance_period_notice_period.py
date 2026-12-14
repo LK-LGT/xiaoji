@@ -453,3 +453,48 @@ def test_weekday_label(db, day, expected):
     period = build_employee_period(db, e, day, day, no_shift=False)
 
     assert period.days[0].weekday_label == expected
+
+
+def test_scheduled_missing_punch_counts_as_missing(db):
+    """有排班缺卡按天计入 counts['missing']（卡片合计与日志 summary 都读这个键）。"""
+    e = add_employee(db)
+    add_record(
+        db,
+        employee_id=e.id,
+        work_date=date(2026, 11, 16),
+        anomaly_types=["missing_punch"],
+        check_in_time=epoch(9, 5, date(2026, 11, 16)),
+        check_out_time=None,
+        check_in_result="Normal",
+        check_out_result="Lack",
+    )
+
+    period = build_employee_period(
+        db, e, date(2026, 11, 16), date(2026, 11, 22), no_shift=False
+    )
+
+    assert period.days[0].kind == "missing_punch"
+    assert period.counts["missing"] == 1
+    assert period.counts.get("missing_punch", 0) == 0
+
+
+def test_scheduled_missing_punch_card_totals(db):
+    from backend.app.services.feishu_card import _md_totals
+
+    e = add_employee(db)
+    add_record(
+        db,
+        employee_id=e.id,
+        work_date=date(2026, 11, 16),
+        anomaly_types=["missing_punch"],
+        check_in_time=epoch(9, 5, date(2026, 11, 16)),
+        check_out_time=None,
+        check_in_result="Normal",
+        check_out_result="Lack",
+    )
+
+    period = build_employee_period(
+        db, e, date(2026, 11, 16), date(2026, 11, 22), no_shift=False
+    )
+
+    assert "缺卡 1 天" in _md_totals(period.counts, no_shift=False)

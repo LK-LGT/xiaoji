@@ -154,7 +154,9 @@ class EmployeePeriod:
     def counts(self) -> dict[str, int]:
         counts: dict[str, int] = defaultdict(int)
         for day in self.days:
-            counts[day.kind] += 1
+            # 缺卡在 DayStatus 里叫 missing_punch，合计/卡片/summary 统一用 missing。
+            key = "missing" if day.kind == "missing_punch" else day.kind
+            counts[key] += 1
         counts.setdefault("normal", 0)
         counts.setdefault("rest", 0)
         counts.setdefault("late", 0)

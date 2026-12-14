@@ -75,10 +75,12 @@ def get_or_create_reconcile(
 def confirm(
     db: Session, *, employee_id: str, period_key_value: str, now: datetime
 ) -> str:
-    """员工点「确认无误」：``confirmed`` / ``already`` / ``not_found``。"""
+    """员工点「确认无误」：``confirmed`` / ``already`` / ``locked`` / ``not_found``。"""
     row = _row(db, employee_id, period_key_value)
     if row is None:
         return "not_found"
+    if row.status == "locked":
+        return "locked"
     if row.status == "confirmed":
         return "already"
     row.status = "confirmed"
@@ -102,7 +104,7 @@ def open_dispute(
     note: str = "",
     source: str = "card",
 ) -> AttendanceMonthDispute:
-    """写一条异议；核对状态转 ``disputed``（已确认的不回退）。"""
+    """写一条异议；核对状态转 ``disputed``（已确认/已锁定的不回退）。"""
     dispute = AttendanceMonthDispute(
         employee_id=employee_id,
         period_key=period_key_value,
@@ -119,7 +121,7 @@ def open_dispute(
             employee_id=employee_id, period_key=period_key_value, status="disputed"
         )
         db.add(row)
-    elif row.status != "confirmed":
+    elif row.status not in ("confirmed", "locked"):
         row.status = "disputed"
     if row is not None:
         row.dispute_count = int(row.dispute_count or 0) + 1

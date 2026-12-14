@@ -218,3 +218,29 @@ def test_unknown_notice_type_cards_differ(db, notice_type):
         )
 
     assert len(client.sent) == 1
+
+
+def test_scheduled_missing_punch_recorded_in_summary(db):
+    add_employee(db, id="E1", open_id="ou_one")
+    record = AttendanceRecord(
+        id="E1-2026-11-17-0",
+        employee_id="E1",
+        work_date=date(2026, 11, 17),
+        shift_seq=0,
+        anomaly_types=["missing_punch"],
+        check_in_shift_time=int(datetime(2026, 11, 17, 9, 0).timestamp()),
+        check_out_shift_time=int(datetime(2026, 11, 17, 19, 0).timestamp()),
+        check_in_time=int(datetime(2026, 11, 17, 9, 5).timestamp()),
+        check_out_time=None,
+        check_in_result="Normal",
+        check_out_result="Lack",
+    )
+    db.add(record)
+    db.commit()
+    client = FakeCardClient()
+
+    notify_period(db, "weekly", PERIOD, START, END, now=NOW, client=client)
+
+    rows = logs(db)
+    assert rows[0].summary["missing"] == 1
+    assert rows[0].summary["absent_days"] == 1

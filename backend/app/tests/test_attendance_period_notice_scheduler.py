@@ -176,3 +176,69 @@ def test_scheduler_status_shape(db):
     assert status["enabled"] is False
     assert status["hour"] == 10
     assert "running" in status
+
+
+def _seed_notice_log(db, employee_id: str, *, status: str, attempts: int = 1) -> None:
+    from backend.app.domain.attendance_period_models import AttendancePeriodNoticeLog
+
+    db.add(
+        AttendancePeriodNoticeLog(
+            notice_type="weekly",
+            period_key="2026-W47",
+            employee_id=employee_id,
+            period_start=date(2026, 11, 16),
+            period_end=date(2026, 11, 22),
+            status=status,
+            attempts=attempts,
+        )
+    )
+    db.commit()
+
+
+def test_partial_failure_job_still_due(db):
+    add_employee(db, id="E1", open_id="ou_one")
+    add_employee(db, id="E2", open_id="ou_two")
+    _seed_notice_log(db, "E1", status="sent")
+    _seed_notice_log(db, "E2", status="failed", attempts=1)
+
+    assert ("weekly", "2026-W47") in kinds(datetime(2026, 11, 23, 10, 0), db=db)
+
+
+def test_run_once_retries_only_failed_recipient(db):
+    add_employee(db, id="E1", open_id="ou_one")
+    add_employee(db, id="E2", open_id="ou_two")
+    add_late(db, "E1", date(2026, 11, 17))
+    add_late(db, "E2", date(2026, 11, 17))
+    _seed_notice_log(db, "E1", status="sent")
+    _seed_notice_log(db, "E2", status="failed", attempts=1)
+    client = FakeCardClient()
+
+    result = run_once(now=datetime(2026, 11, 23, 10, 5), db=db, client=client)
+
+    assert result["status"] == "ok"
+    assert result["results"][0]["sent"] == 1
+    assert [receive_id for receive_id, _ in client.sent] == ["ou_two"]
+
+
+def test_failed_recipient_at_max_attempts_not_due(db):
+    from backend.app.core.config import settings
+
+    add_employee(db, id="E1", open_id="ou_one")
+    add_employee(db, id="E2", open_id="ou_two")
+    _seed_notice_log(db, "E1", status="sent")
+    _seed_notice_log(
+        db, "E2", status="failed", attempts=int(settings.attendance_period_notice_max_attempts)
+    )
+
+    assert ("weekly", "2026-W47") not in kinds(datetime(2026, 11, 23, 10, 0), db=db)
+
+
+def test_remind_ignores_pending_from_other_period(db):
+    db.add(
+        AttendanceMonthReconcile(
+            employee_id="E1", period_key="2026-10", status="pending"
+        )
+    )
+    db.commit()
+
+    assert ("remind", "2026-11") not in kinds(datetime(2026, 12, 5, 10, 0), db=db)

@@ -333,3 +333,68 @@ def test_chat_dispute_confirm_writes_rows(db):
     assert [row.work_date for row in disputes] == [date(2026, 11, 3), date(2026, 11, 7)]
     assert {row.source for row in disputes} == {"chat"}
     assert disputes[0].period_key == PERIOD
+
+
+def test_confirm_does_not_override_locked(db):
+    add_employee(db, id="E1", open_id="ou_1")
+    db.add(
+        AttendanceMonthReconcile(employee_id="E1", period_key=PERIOD, status="locked")
+    )
+    db.commit()
+
+    assert ar.confirm(db, employee_id="E1", period_key_value=PERIOD, now=NOW) == "locked"
+    row = _row(db)
+    assert row.status == "locked"
+    assert row.confirmed_at is None
+
+
+def test_dispute_does_not_reopen_locked(db):
+    add_employee(db, id="E1", open_id="ou_1")
+    db.add(
+        AttendanceMonthReconcile(employee_id="E1", period_key=PERIOD, status="locked")
+    )
+    db.commit()
+
+    ar.open_dispute(
+        db,
+        employee_id="E1",
+        period_key_value=PERIOD,
+        work_date=date(2026, 11, 7),
+        reason="rest",
+    )
+
+    assert _row(db).status == "locked"
+    db.expire_all()
+    disputes = db.query(AttendanceMonthDispute).all()
+    assert len(disputes) == 1
+
+
+def test_reconcile_confirm_on_locked_keeps_locked_and_replies(db):
+    import asyncio
+
+    from backend.app.routes import feishu_bot as feishu_bot_routes
+
+    add_employee(db, id="E1", name="张三", open_id="ou_1")
+    db.add(
+        AttendanceMonthReconcile(employee_id="E1", period_key=PERIOD, status="locked")
+    )
+    db.commit()
+    client = FakeCardClient()
+
+    result = asyncio.run(
+        feishu_bot_routes._handle_card_action(
+            db,
+            client,
+            _action_body(
+                "attendance_reconcile_confirm",
+                open_id="ou_1",
+                employee_id="E1",
+                period_key=PERIOD,
+            ),
+            event_id="e5",
+        )
+    )
+
+    assert result["message"] == "核对已锁定"
+    assert _row(db, "E1").status == "locked"
+    assert "已按系统结果锁定" in str(client.sent[0][1])
