@@ -850,7 +850,8 @@ class FeishuClient:
                 on_page_token(page_token or "")
             if not page_token:
                 break
-        logger.info("飞书部门拉取完成，数量=%s", departments)
+        # 只记数量：部门名与 leader_user_id 属于通讯录敏感信息，不入日志。
+        logger.info("飞书部门拉取完成，数量=%s", len(departments))
         return departments
 
     def fetch_employees(

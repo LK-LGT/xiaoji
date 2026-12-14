@@ -318,3 +318,51 @@ def _mock_client(
     return FeishuClient(
         "app", "secret", transport=transport, sleep=lambda _: None
     )
+
+
+def test_department_fetch_log_has_no_directory_details(db, caplog):
+    """部门拉取日志只记数量：部门名/负责人 open_id 不入日志。"""
+    import logging
+
+    transport = MockTransport(
+        {
+            "POST /auth/v3/tenant_access_token/internal": [token_response()],
+            "GET /contact/v3/departments/0/children": [
+                {
+                    "status_code": 200,
+                    "json": {
+                        "code": 0,
+                        "data": {
+                            "items": [
+                                {
+                                    "department_id": "d1",
+                                    "name": "研发部",
+                                    "leader_user_id": "ou_secret_leader",
+                                    "parent_department_id": "0",
+                                    "status": 1,
+                                }
+                            ]
+                        },
+                    },
+                }
+            ],
+        }
+    )
+    client = FeishuClient(
+        "app", "secret", transport=transport, sleep=lambda _: None
+    )
+
+    with caplog.at_level(
+        logging.INFO, logger="backend.app.services.feishu_client"
+    ):
+        assert client.fetch_departments()[0]["department_id"] == "d1"
+
+    messages = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "backend.app.services.feishu_client"
+    ]
+    assert any("飞书部门拉取完成" in text for text in messages)
+    joined = "\n".join(messages)
+    assert "研发部" not in joined
+    assert "ou_secret_leader" not in joined
