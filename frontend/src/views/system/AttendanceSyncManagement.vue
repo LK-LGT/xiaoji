@@ -300,6 +300,221 @@
         @size-change="searchNotice"
       />
     </div>
+    <div class="section-card mt16">
+      <div class="section-header">
+        <div>
+          <h2>周期提醒与月度核对</h2>
+          <p>
+            周一 10:00 推上周打卡、每月 28 号推当月考勤（1~27 号）、2 号让员工核对；
+            核对逾期先催一次，满 3 天自动锁定。无排班部门只判断有没有正常上下班，不印具体时间。
+          </p>
+        </div>
+        <el-button :icon="Refresh" :loading="periodLoading" @click="refreshPeriodTab">
+          刷新
+        </el-button>
+      </div>
+
+      <el-tabs v-model="periodTab" class="mt16">
+        <el-tab-pane label="周期提醒" name="notice">
+          <el-alert
+            v-if="periodError"
+            type="error"
+            show-icon
+            :closable="false"
+            title="周期提醒数据读取失败"
+            :description="periodError"
+            class="mt16"
+          />
+
+          <div class="metric-grid mt16">
+            <div class="metric" :class="periodStatus?.enabled ? 'success' : 'warning'">
+              <span>提醒开关</span>
+              <strong>{{ periodStatus?.enabled ? '已启用' : '未启用' }}</strong>
+              <small>ATTENDANCE_PERIOD_NOTICE_ENABLED，改动需重启后端</small>
+            </div>
+            <div class="metric" :class="periodStatus?.running ? 'success' : 'warning'">
+              <span>调度线程</span>
+              <strong>{{ periodStatus?.running ? '运行中' : '未运行' }}</strong>
+              <small>每天 {{ String(periodStatus?.hour ?? 10).padStart(2, '0') }}:00 检查</small>
+            </div>
+            <div class="metric">
+              <span>上次执行</span>
+              <strong>{{ formatDateTime(periodStatus?.lastFinishedAt) }}</strong>
+              <small>结果：{{ periodStatus?.lastResult ?? '暂无' }}</small>
+            </div>
+            <div class="metric">
+              <span>触发日</span>
+              <strong>周一 / 28 号 / 2 号</strong>
+              <small>核对截止 {{ periodStatus?.deadlineDay ?? 5 }} 号 · 逾期
+                {{ periodStatus?.lockAfterDays ?? 3 }} 天锁定</small>
+            </div>
+          </div>
+
+          <div class="toolbar notice-toolbar mt16">
+            <el-select
+              v-model="periodTypeFilter"
+              placeholder="全部类型"
+              clearable
+              style="max-width: 180px"
+            >
+              <el-option label="周报（每周一）" value="weekly" />
+              <el-option label="月报（每月 28 号）" value="monthly" />
+              <el-option label="月度核对（每月 2 号）" value="reconcile" />
+            </el-select>
+            <el-input
+              v-model="periodKeyFilter"
+              placeholder="周期，例如 2026-W47 / 2026-11"
+              clearable
+              style="max-width: 240px"
+            />
+            <el-button type="primary" @click="searchPeriodLogs">查询</el-button>
+          </div>
+
+          <el-table
+            :data="periodLogs"
+            v-loading="periodLoading"
+            class="mt16"
+            empty-text="暂无周期提醒记录"
+          >
+            <el-table-column label="类型" width="130">
+              <template #default="{ row }">{{ periodTypeLabel(row.noticeType) }}</template>
+            </el-table-column>
+            <el-table-column prop="periodKey" label="周期" width="120" />
+            <el-table-column prop="employeeName" label="员工" width="120" />
+            <el-table-column label="区间" width="200">
+              <template #default="{ row }">
+                {{ row.periodStart ?? '—' }} ~ {{ row.periodEnd ?? '—' }}
+              </template>
+            </el-table-column>
+            <el-table-column label="异常/总天数" width="120">
+              <template #default="{ row }">
+                {{ row.absentDays ?? 0 }} / {{ row.totalDays ?? 0 }}
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="150">
+              <template #default="{ row }">
+                <el-tag :type="noticeStatusTag(row.status)">
+                  {{ noticeStatusLabel(row.status) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="发送时间" width="170">
+              <template #default="{ row }">{{ formatDateTime(row.sentAt) }}</template>
+            </el-table-column>
+            <el-table-column prop="lastError" label="失败原因" min-width="160" show-overflow-tooltip />
+          </el-table>
+
+          <el-pagination
+            v-model:current-page="periodPage"
+            v-model:page-size="periodPageSize"
+            :total="periodTotal"
+            :page-sizes="[20, 50, 100]"
+            layout="total, sizes, prev, pager, next"
+            class="mt16"
+            @current-change="loadPeriodLogs"
+            @size-change="searchPeriodLogs"
+          />
+        </el-tab-pane>
+
+        <el-tab-pane label="月度核对" name="reconcile">
+          <el-alert
+            v-if="reconcileError"
+            type="error"
+            show-icon
+            :closable="false"
+            title="核对数据读取失败"
+            :description="reconcileError"
+            class="mt16"
+          />
+
+          <div class="toolbar notice-toolbar mt16">
+            <el-input
+              v-model="reconcilePeriod"
+              placeholder="周期，例如 2026-11"
+              style="max-width: 180px"
+            />
+            <el-button @click="loadReconcile">查询</el-button>
+            <el-button
+              type="primary"
+              :loading="reminding"
+              :disabled="!reconcileUnconfirmedCount"
+              @click="remindNow"
+            >
+              催办未确认（{{ reconcileUnconfirmedCount }}）
+            </el-button>
+            <el-button
+              type="warning"
+              :loading="locking"
+              :disabled="!reconcileLockableCount"
+              @click="lockNow"
+            >
+              立即锁定（{{ reconcileLockableCount }}）
+            </el-button>
+          </div>
+
+          <div class="metric-grid mt16">
+            <div class="metric success">
+              <span>已确认</span>
+              <strong>{{ reconcileSummary?.confirmed ?? 0 }}</strong>
+              <small>员工点过「确认无误」</small>
+            </div>
+            <div class="metric warning">
+              <span>待确认</span>
+              <strong>{{ reconcileUnconfirmedCount }}</strong>
+              <small>含已提出异议的人</small>
+            </div>
+            <div class="metric danger">
+              <span>异议</span>
+              <strong>{{ reconcileSummary?.disputed ?? 0 }}</strong>
+              <small>异议只留痕，不改考勤、不进算分</small>
+            </div>
+            <div class="metric">
+              <span>已锁定</span>
+              <strong>{{ reconcileSummary?.locked ?? 0 }}</strong>
+              <small>截止后仍未确认，到期自动锁</small>
+            </div>
+          </div>
+
+          <el-table
+            :data="reconcileItems"
+            v-loading="reconcileLoading"
+            class="mt16"
+            empty-text="该周期暂无核对记录"
+          >
+            <el-table-column prop="employeeName" label="员工" width="120" />
+            <el-table-column prop="departmentName" label="部门" width="160" />
+            <el-table-column label="状态" width="120">
+              <template #default="{ row }">
+                <el-tag :type="reconcileStatusTag(row.status)">
+                  {{ reconcileStatusLabel(row.status) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="确认时间" width="170">
+              <template #default="{ row }">{{ formatDateTime(row.confirmedAt) }}</template>
+            </el-table-column>
+            <el-table-column label="催办时间" width="170">
+              <template #default="{ row }">{{ formatDateTime(row.remindSentAt) }}</template>
+            </el-table-column>
+            <el-table-column prop="disputeCount" label="异议数" width="90" />
+          </el-table>
+
+          <h3 class="mt16">异议记录</h3>
+          <el-table :data="disputes" empty-text="暂无异议">
+            <el-table-column prop="employeeName" label="员工" width="120" />
+            <el-table-column prop="workDate" label="日期" width="120" />
+            <el-table-column label="原因" width="120">
+              <template #default="{ row }">{{ disputeReasonLabel(row.reason) }}</template>
+            </el-table-column>
+            <el-table-column prop="note" label="员工原话" min-width="200" show-overflow-tooltip />
+            <el-table-column label="来源" width="100">
+              <template #default="{ row }">{{ row.source === 'chat' ? '对话' : '卡片' }}</template>
+            </el-table-column>
+            <el-table-column prop="status" label="状态" width="100" />
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
+    </div>
   </section>
 </template>
 
@@ -310,12 +525,24 @@ import { Refresh } from '@element-plus/icons-vue'
 import {
   ATTENDANCE_ANOMALY_LABELS,
   ATTENDANCE_ANOMALY_TYPES,
+  fetchAttendanceDisputes,
   fetchAttendanceNoticeLogs,
   fetchAttendanceNoticeStatus,
+  fetchAttendancePeriodNoticeLogs,
+  fetchAttendancePeriodNoticeStatus,
+  fetchAttendanceReconcile,
   fetchAttendanceSchedulerStatus,
+  lockAttendanceReconcile,
+  remindAttendanceReconcile,
   triggerAttendanceSync,
+  type AttendanceDisputeItem,
   type AttendanceNoticeLogItem,
   type AttendanceNoticeStatus,
+  type AttendancePeriodNoticeLogItem,
+  type AttendancePeriodNoticeStatus,
+  type AttendanceReconcileItem,
+  type AttendanceReconcileStatusValue,
+  type AttendanceReconcileSummary,
   type AttendanceSchedulerStatus,
   type AttendanceSyncResult,
 } from '@/api/attendance'
@@ -560,9 +787,194 @@ function daysBetween(start: string, end: string) {
   return Math.round(diff / 86_400_000) + 1
 }
 
+// ── 周期提醒 / 月度核对（2026-12-14）────────────────────────
+
+const periodTab = ref<'notice' | 'reconcile'>('notice')
+const periodLoading = ref(false)
+const periodError = ref('')
+const periodStatus = ref<AttendancePeriodNoticeStatus | null>(null)
+const periodLogs = ref<AttendancePeriodNoticeLogItem[]>([])
+const periodTotal = ref(0)
+const periodPage = ref(1)
+const periodPageSize = ref(20)
+const periodTypeFilter = ref<string | null>('')
+const periodKeyFilter = ref('')
+
+const reconcileLoading = ref(false)
+const reconcileError = ref('')
+const reconcilePeriod = ref(defaultPeriodKey())
+const reconcileSummary = ref<AttendanceReconcileSummary | null>(null)
+const reconcileItems = ref<AttendanceReconcileItem[]>([])
+const disputes = ref<AttendanceDisputeItem[]>([])
+const reminding = ref(false)
+const locking = ref(false)
+
+const PERIOD_TYPE_LABELS: Record<string, string> = {
+  weekly: '周报',
+  monthly: '月报',
+  reconcile: '月度核对',
+}
+
+const RECONCILE_STATUS_LABELS: Record<AttendanceReconcileStatusValue, string> = {
+  pending: '待确认',
+  confirmed: '已确认',
+  disputed: '有异议',
+  reminded: '已催办',
+  locked: '已锁定',
+}
+
+const DISPUTE_REASON_LABELS: Record<string, string> = {
+  rest: '休息/请假',
+  forgot: '忘了打卡',
+  outside: '外出/外勤',
+  system: '系统数据错',
+  other: '其他',
+}
+
+const reconcileUnconfirmedCount = computed(() => {
+  const summary = reconcileSummary.value
+  if (!summary) return 0
+  return summary.pending + summary.disputed
+})
+
+const reconcileLockableCount = computed(() => {
+  const summary = reconcileSummary.value
+  if (!summary) return 0
+  return summary.pending + summary.disputed + summary.reminded
+})
+
+async function loadPeriodLogs() {
+  periodLoading.value = true
+  periodError.value = ''
+  try {
+    const [statusData, logsData] = await Promise.all([
+      fetchAttendancePeriodNoticeStatus(),
+      fetchAttendancePeriodNoticeLogs({
+        noticeType: periodTypeFilter.value || undefined,
+        periodKey: periodKeyFilter.value.trim() || undefined,
+        page: periodPage.value,
+        pageSize: periodPageSize.value,
+      }),
+    ])
+    periodStatus.value = statusData
+    periodLogs.value = logsData.items
+    periodTotal.value = logsData.total
+  } catch (err) {
+    periodError.value = err instanceof Error ? err.message : '周期提醒数据读取失败'
+  } finally {
+    periodLoading.value = false
+  }
+}
+
+async function loadReconcile() {
+  const key = reconcilePeriod.value.trim()
+  if (!/^\d{4}-\d{2}$/.test(key)) {
+    ElMessage.warning('周期格式应为 YYYY-MM，例如 2026-11')
+    return
+  }
+  reconcileLoading.value = true
+  reconcileError.value = ''
+  try {
+    const [data, disputeData] = await Promise.all([
+      fetchAttendanceReconcile(key),
+      fetchAttendanceDisputes({ periodKey: key }),
+    ])
+    reconcileSummary.value = data.summary
+    reconcileItems.value = data.items
+    disputes.value = disputeData.items
+  } catch (err) {
+    reconcileError.value = err instanceof Error ? err.message : '核对数据读取失败'
+  } finally {
+    reconcileLoading.value = false
+  }
+}
+
+function searchPeriodLogs() {
+  periodPage.value = 1
+  void loadPeriodLogs()
+}
+
+function refreshPeriodTab() {
+  if (periodTab.value === 'reconcile') void loadReconcile()
+  else void loadPeriodLogs()
+}
+
+async function remindNow() {
+  try {
+    await ElMessageBox.confirm(
+      `将给 ${reconcileUnconfirmedCount.value} 名未确认的员工再发一次核对提醒，确定继续？`,
+      '确认催办',
+      { type: 'warning', confirmButtonText: '发送催办', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  reminding.value = true
+  try {
+    const result = await remindAttendanceReconcile(reconcilePeriod.value.trim())
+    ElMessage.success(`催办已发送 ${result.sent ?? 0} 人`)
+    await loadReconcile()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '催办失败')
+  } finally {
+    reminding.value = false
+  }
+}
+
+async function lockNow() {
+  try {
+    await ElMessageBox.confirm(
+      '锁定后员工将无法再确认该月考勤，确定继续？',
+      '确认锁定',
+      { type: 'warning', confirmButtonText: '锁定', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  locking.value = true
+  try {
+    const result = await lockAttendanceReconcile(reconcilePeriod.value.trim())
+    ElMessage.success(`已锁定 ${result.locked ?? 0} 人`)
+    await loadReconcile()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '锁定失败')
+  } finally {
+    locking.value = false
+  }
+}
+
+function periodTypeLabel(type: string) {
+  return PERIOD_TYPE_LABELS[type] ?? type
+}
+
+function reconcileStatusLabel(status: AttendanceReconcileStatusValue) {
+  return RECONCILE_STATUS_LABELS[status] ?? status
+}
+
+function reconcileStatusTag(
+  status: AttendanceReconcileStatusValue,
+): 'success' | 'warning' | 'danger' | 'info' {
+  if (status === 'confirmed') return 'success'
+  if (status === 'disputed') return 'danger'
+  if (status === 'pending' || status === 'reminded') return 'warning'
+  return 'info'
+}
+
+function disputeReasonLabel(reason: string) {
+  return DISPUTE_REASON_LABELS[reason] ?? reason
+}
+
+function defaultPeriodKey() {
+  const now = new Date()
+  const month = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+  return `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, '0')}`
+}
+
 onMounted(() => {
   loadStatus()
   loadNotice()
+  loadPeriodLogs()
+  loadReconcile()
 })
 </script>
 

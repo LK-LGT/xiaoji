@@ -455,3 +455,158 @@ export async function fetchAttendanceNoticeLogs(
     },
   )
 }
+
+// ── 周期提醒 / 月度核对（2026-12-14）─────────────────────────
+
+export interface AttendancePeriodNoticeStatus {
+  enabled: boolean
+  running: boolean
+  hour: number
+  weeklyWeekday: number
+  monthlyDay: number
+  reconcileDay: number
+  deadlineDay: number
+  lockAfterDays: number
+  catchupDays: number
+  started: boolean
+  lastRunAt: string | null
+  lastFinishedAt: string | null
+  lastResult: string | null
+}
+
+export interface AttendancePeriodNoticeLogItem {
+  id: number
+  noticeType: 'weekly' | 'monthly' | 'reconcile'
+  periodKey: string
+  periodStart: string | null
+  periodEnd: string | null
+  employeeId: string
+  employeeName: string
+  status: AttendanceNoticeStatusValue
+  attempts: number
+  sentAt: string | null
+  lastError: string | null
+  absentDays: number | null
+  totalDays: number | null
+}
+
+export interface AttendancePeriodNoticeLogs {
+  items: AttendancePeriodNoticeLogItem[]
+  total: number
+  page: number
+  pageSize: number
+}
+
+export type AttendanceReconcileStatusValue =
+  | 'pending'
+  | 'confirmed'
+  | 'disputed'
+  | 'reminded'
+  | 'locked'
+
+export interface AttendanceReconcileItem {
+  employeeId: string
+  employeeName: string
+  departmentName: string
+  status: AttendanceReconcileStatusValue
+  confirmedAt: string | null
+  remindSentAt: string | null
+  lockedAt: string | null
+  disputeCount: number
+}
+
+export interface AttendanceReconcileSummary {
+  pending: number
+  confirmed: number
+  disputed: number
+  reminded: number
+  locked: number
+}
+
+export interface AttendanceReconcileResult {
+  periodKey: string
+  summary: AttendanceReconcileSummary
+  items: AttendanceReconcileItem[]
+}
+
+export interface AttendanceDisputeItem {
+  id: number
+  employeeId: string
+  employeeName: string
+  workDate: string
+  reason: string
+  note: string | null
+  source: 'card' | 'chat'
+  status: 'pending' | 'handled' | 'rejected'
+  handledAt: string | null
+}
+
+export interface AttendanceDisputeList {
+  items: AttendanceDisputeItem[]
+  total: number
+  page: number
+  pageSize: number
+}
+
+export async function fetchAttendancePeriodNoticeStatus() {
+  return http.get<AttendancePeriodNoticeStatus, AttendancePeriodNoticeStatus>(
+    '/attendance/period-notice/status',
+  )
+}
+
+export async function fetchAttendancePeriodNoticeLogs(
+  params: {
+    noticeType?: string
+    periodKey?: string
+    page?: number
+    pageSize?: number
+  } = {},
+) {
+  return http.get<AttendancePeriodNoticeLogs, AttendancePeriodNoticeLogs>(
+    '/attendance/period-notice/logs',
+    {
+      params: {
+        noticeType: params.noticeType || undefined,
+        periodKey: params.periodKey || undefined,
+        page: params.page ?? 1,
+        pageSize: params.pageSize ?? 20,
+      },
+    },
+  )
+}
+
+export async function fetchAttendanceReconcile(periodKey: string) {
+  return http.get<AttendanceReconcileResult, AttendanceReconcileResult>(
+    '/attendance/reconcile',
+    { params: { periodKey } },
+  )
+}
+
+export async function remindAttendanceReconcile(periodKey: string) {
+  return http.post<{ sent: number; failed: number; skipped: number }, { sent: number; failed: number; skipped: number }>(
+    '/attendance/reconcile/remind',
+    { periodKey },
+  )
+}
+
+export async function lockAttendanceReconcile(periodKey: string) {
+  return http.post<{ locked: number }, { locked: number }>('/attendance/reconcile/lock', {
+    periodKey,
+  })
+}
+
+export async function fetchAttendanceDisputes(
+  params: { periodKey: string; status?: string; page?: number; pageSize?: number },
+) {
+  return http.get<AttendanceDisputeList, AttendanceDisputeList>(
+    '/attendance/reconcile/disputes',
+    {
+      params: {
+        periodKey: params.periodKey,
+        status: params.status || undefined,
+        page: params.page ?? 1,
+        pageSize: params.pageSize ?? 50,
+      },
+    },
+  )
+}
