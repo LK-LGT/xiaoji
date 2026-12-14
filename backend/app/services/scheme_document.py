@@ -10,6 +10,210 @@ import zipfile
 
 from openpyxl import load_workbook
 
+_METRIC_HEADERS = (
+    "考核指标",
+    "指标名称",
+    "考核项目",
+    "考核项",
+    "具体指标",
+    "项目名称",
+    "指标项",
+    "KPI指标",
+    "指标",
+)
+_POINTS_HEADERS = (
+    "满分",
+    "分值",
+    "标准分",
+    "指标分值",
+    "标准分值",
+    "权重",
+    "得分",
+    "分数",
+)
+_DESCRIPTION_HEADERS = (
+    "评分标准",
+    "评分说明",
+    "考核标准",
+    "评价标准",
+    "评分细则",
+    "评分规则",
+    "评分依据",
+    "指标定义",
+    "指标说明",
+)
+_TARGET_HEADERS = ("达标线 / 目标", "达标线/目标", "考核目标", "目标值", "目标", "达标线")
+_STANDARD_MARKERS = ("指标编码", "方案编码", "字段编码")
+_SKIP_NAMES = {
+    "合计",
+    "总计",
+    "小计",
+    "明细合计",
+    "总分",
+    "加减分项",
+    "加减分",
+    "绩效得分",
+    "绩效金额",
+    "本人签名",
+    "被考核人签字",
+    "直属上司签字",
+}
+
+
+def _default_grade_rules() -> list[dict]:
+    return [
+        {
+            "level": "A（优秀）",
+            "condition": "90-100",
+            "description": "公司默认等级：90-100 为 A（优秀）",
+            "source": "系统默认",
+        },
+        {
+            "level": "B（良好）",
+            "condition": "80-89",
+            "description": "公司默认等级：80-89 为 B（良好）",
+            "source": "系统默认",
+        },
+        {
+            "level": "C（合格）",
+            "condition": "70-79",
+            "description": "公司默认等级：70-79 为 C（合格）",
+            "source": "系统默认",
+        },
+        {
+            "level": "D（待改进）",
+            "condition": "60-69",
+            "description": "公司默认等级：60-69 为 D（待改进）",
+            "source": "系统默认",
+        },
+    ]
+
+
+def _cell(row: list[str], index: int | None) -> str:
+    if index is None or index >= len(row):
+        return ""
+    return str(row[index]).strip()
+
+
+def _pick_column(header: list[str], names: tuple[str, ...], *, contains: bool = False) -> int | None:
+    """按别名优先级找列，避免“指标说明”抢在“评分标准”前面。"""
+    for name in names:
+        for index, cell in enumerate(header):
+            text = str(cell).strip()
+            if not text:
+                continue
+            if (contains and name in text) or (not contains and text == name):
+                return index
+    return None
+
+
+def _valid_person_name(candidate: str) -> bool:
+    candidate = candidate.strip()
+    if candidate in {"岗位", "部门", "姓名", "被考核人", "部门/岗位"}:
+        return False
+    return bool(re.fullmatch(r"[一-龥]{2,4}", candidate))
+
+
+def _find_person_name(blocks: list[dict]) -> str:
+    for block in blocks:
+        text = str(block.get("text", "")).strip()
+        if text:
+            match = re.search(r"姓名\s*[:：]\s*([^\s，,；;：:]{1,20})", text)
+            if match and _valid_person_name(match.group(1)):
+                return match.group(1)
+            match = re.search(r"[（(]([^）)]{1,20})[）)]", text)
+            if match and "考核" in text and _valid_person_name(match.group(1)):
+                return match.group(1)
+        for row in block.get("rows", []):
+            for cell in row:
+                value = str(cell).strip()
+                match = re.search(r"姓名\s*[:：]\s*([^\s，,；;：:]{1,20})", value)
+                if match and _valid_person_name(match.group(1)):
+                    return match.group(1)
+            first = str(row[0]).strip() if row else ""
+            match = re.search(r"[（(]([^）)]{1,20})[）)]", first)
+            if match and "考核" in first and _valid_person_name(match.group(1)):
+                return match.group(1)
+    return ""
+
+
+def _looks_like_heading(text: str) -> bool:
+    if re.match(r"^[一二三四五六七八九十]+、", text):
+        return True
+    if re.match(r"^[（(][一二三四五六七八九十]+[）)]", text):
+        return True
+    if re.search(r"[（(]\d+\s*分[）)]$", text) and len(text) <= 30:
+        return True
+    return bool(re.match(r"^\d+(\.\d+)?\s*[、.．]?\s*\S", text))
+
+
+def _append_paired_metrics(
+    header: list[str],
+    rows: list[list[str]],
+    index: int,
+    block_source: str,
+    dimension: str,
+    metrics: list[dict],
+) -> None:
+    """提取“指标|得分|说明|指标|得分|说明”并排的评分矩阵。"""
+    pairs = [
+        (i, i + 1)
+        for i in range(len(header) - 1)
+        if str(header[i + 1]).strip() in _POINTS_HEADERS
+        and str(header[i]).strip() not in _POINTS_HEADERS
+    ]
+    if len(pairs) < 2:
+        return
+    generic_names = {"指标", "考核项", "项目", "项目名称", "考核内容", "指标名称"}
+    for metric_idx, points_idx in pairs:
+        name = str(header[metric_idx]).strip()
+        if name in generic_names:
+            name = next(
+                (
+                    _cell(row, metric_idx)
+                    for row in rows[index + 1 :]
+                    if _cell(row, metric_idx)
+                    and not any(
+                        token in _cell(row, metric_idx)
+                        for token in ("合计", "总计", "小计")
+                    )
+                ),
+                "",
+            )
+        if not name or any(m["name"] == name for m in metrics):
+            continue
+        point_values = []
+        description_parts = []
+        for row in rows[index + 1 :]:
+            if any(
+                token in _cell(row, 0) for token in ("合计", "总计", "小计")
+            ):
+                continue
+            raw_points = _cell(row, points_idx)
+            numbers = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", raw_points)]
+            if numbers:
+                point_values.append(max(numbers))
+            cells = [_cell(row, i) for i in range(len(header)) if _cell(row, i)]
+            if cells:
+                description_parts.append(" / ".join(cells))
+        if not point_values:
+            continue
+        points = max(point_values)
+        metrics.append(
+            {
+                "code": f"KPI_{len(metrics) + 1}",
+                "name": name,
+                "type": "narrative",
+                "weight": points,
+                "max_score": points,
+                "scoring_method": "manager_review",
+                "scoring_description": "；".join(description_parts) or "按原文标准评定",
+                "dimension": dimension,
+                "source": f"{block_source}第{index + 1}行（双列评分表）",
+                "rules": [],
+            }
+        )
+
 
 def extract_blocks(content: bytes, filename: str) -> list[dict]:
     from .scheme_service import fail
@@ -41,7 +245,9 @@ def extract_blocks(content: bytes, filename: str) -> list[dict]:
                             }
                         )
                 return blocks
-        wb = load_workbook(io.BytesIO(content), read_only=True, data_only=False, keep_links=False)
+        # 读缓存值：业务表里的“合计/占比”大多是公式，整份拒绝会让正常表无法导入。
+        # 原始文件仍随批次保存，审计时可按需回读公式。
+        wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True, keep_links=False)
         try:
             blocks = []
             for ws in wb.worksheets:
@@ -64,123 +270,160 @@ def extract_blocks(content: bytes, filename: str) -> list[dict]:
         fail("无法读取文档，请使用有效的docx或xlsx文件")
 
 
-def parse_document(content: bytes, filename: str, defaults: dict) -> dict | None:
-    """Recognize scored tables across departments; retain unsupported content verbatim."""
-    blocks = extract_blocks(content, filename)
+def _append_grade_rules(
+    header: list[str], rows: list[list[str]], index: int, source: str, grades: list[dict]
+) -> None:
+    if not (
+        any("等级" in str(cell) for cell in header)
+        and any("总分区间" in str(cell) or "分数区间" in str(cell) for cell in header)
+    ):
+        return
+    level_col = _pick_column(header, ("等级",), contains=True)
+    range_col = _pick_column(header, ("总分区间", "分数区间", "区间"), contains=True)
+    for row_no, row in enumerate(rows[index + 1 :], index + 2):
+        level = _cell(row, level_col)
+        if not level:
+            continue
+        condition = _cell(row, range_col)
+        description = "；".join(
+            f"{header[i]}：{_cell(row, i)}"
+            for i in range(len(header))
+            if i not in (level_col, range_col) and _cell(row, i)
+        )
+        if any(g["level"] == level and g["condition"] == condition for g in grades):
+            continue
+        grades.append(
+            {
+                "level": level,
+                "condition": condition,
+                "description": description,
+                "source": f"{source}第{row_no}行",
+            }
+        )
+
+
+def _append_adjustments(
+    header: list[str],
+    rows: list[list[str]],
+    index: int,
+    source: str,
+    adjustments: list[dict],
+) -> None:
+    if not any("加减分" in str(cell) for cell in header):
+        return
+    for row in rows[index + 1 :]:
+        if any(str(cell).strip() for cell in row):
+            adjustments.append({"source": source, "cells": row})
+
+
+def _parse_blocks(
+    blocks: list[dict], content: bytes, filename: str, defaults: dict
+) -> dict | None:
+    """Recognize scored tables in one block set; retain unsupported content verbatim."""
     metrics, grades, adjustments, issues = [], [], [], []
     appendix = False
     heading = ""
     for block in blocks:
         if "text" in block:
-            if block["text"].strip():
-                heading = block["text"].strip()
-            if "附录" in heading or "附件" in heading:
+            text = block["text"].strip()
+            if text and _looks_like_heading(text):
+                heading = text
+            if "附录" in text or "附件" in text:
                 appendix = True
             continue
         rows = block.get("rows", [])
         for index, header in enumerate(rows):
-            metric_col = next(
-                (
-                    i
-                    for i, v in enumerate(header)
-                    if v.strip() in ("考核指标", "指标名称", "考核项目", "指标")
-                ),
-                None,
-            )
-            points_col = next(
-                (
-                    i
-                    for i, v in enumerate(header)
-                    if v.strip() in ("分值", "满分", "标准分", "分数")
-                ),
-                None,
-            )
-            description_col = next(
-                (
-                    i
-                    for i, v in enumerate(header)
-                    if v.strip() in ("评分标准", "评分说明", "考核标准", "评价标准", "评分细则")
-                ),
-                None,
-            )
-            if metric_col is not None and points_col is not None:
-                for row_no, row in enumerate(rows[index + 1 :], index + 2):
-
-                    def value(col, cells=row):
-                        return cells[col].strip() if col is not None and col < len(cells) else ""
-
-                    name, raw_points = value(metric_col), value(points_col)
-                    if not name or name in ("合计", "总计"):
-                        continue
-                    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*分?", raw_points)
-                    if not match:
-                        continue
-                    points = float(match[1])
-                    existing = next((m for m in metrics if m["name"] == name), None)
-                    source = f"{block['source']}第{row_no}行"
-                    if existing:
-                        if existing["max_score"] != points:
-                            issues.append(
-                                f"{name}：正文为{existing['max_score']:g}分，{source}为{points:g}分。当前以首次完整评分标准为依据，发布前须核对并确认。"
-                            )
-                        continue
-                    if appendix or description_col is None:
-                        continue
-                    description = value(description_col)
-                    if not description:
-                        issues.append(f"{source}：{name}缺少评分说明")
-                    metrics.append(
-                        {
-                            "code": f"KPI_{len(metrics) + 1}",
-                            "name": name,
-                            "type": "narrative",
-                            "weight": points,
-                            "max_score": points,
-                            "scoring_method": "manager_review",
-                            "scoring_description": description,
-                            "dimension": heading,
-                            "source": source,
-                            "rules": [],
-                        }
-                    )
-            if "等级" in header and "总分区间" in header:
-                for row in rows[index + 1 :]:
-                    raw = dict(zip(header, row, strict=False))
-                    if raw.get("等级"):
-                        grades.append(
-                            {
-                                "level": raw["等级"],
-                                "condition": raw.get("总分区间", ""),
-                                "description": "；".join(
-                                    f"{k}：{v}"
-                                    for k, v in raw.items()
-                                    if k not in ("等级", "总分区间")
-                                ),
-                                "source": block["source"],
-                            }
-                        )
-            if "加减分" in header:
-                adjustments.extend(
-                    {"source": block["source"], "cells": row}
-                    for row in rows[index + 1 :]
-                    if any(row)
+            filled = [str(cell).strip() for cell in header if str(cell).strip()]
+            if len(filled) == 1 and _looks_like_heading(filled[0]):
+                heading = filled[0]
+                continue
+            if any(
+                marker in str(cell)
+                for cell in header
+                for marker in _STANDARD_MARKERS
+            ):
+                continue
+            _append_grade_rules(header, rows, index, block["source"], grades)
+            _append_adjustments(header, rows, index, block["source"], adjustments)
+            metric_col = _pick_column(header, _METRIC_HEADERS)
+            points_col = _pick_column(header, _POINTS_HEADERS)
+            description_col = _pick_column(header, _DESCRIPTION_HEADERS, contains=True)
+            target_col = _pick_column(header, _TARGET_HEADERS)
+            if metric_col is None or points_col is None:
+                _append_paired_metrics(
+                    header, rows, index, block["source"], heading, metrics
                 )
+                continue
+            dimension = heading
+            for row_no, row in enumerate(rows[index + 1 :], index + 2):
+                name = _cell(row, metric_col)
+                raw_points = _cell(row, points_col)
+                if name in ("姓名", "被考核人", "绩效得分", "绩效金额", "本人签名"):
+                    break
+                if not name or name in _SKIP_NAMES:
+                    continue
+                if any(token in name for token in ("合计", "总计", "小计", "签字", "绩效得分")):
+                    continue
+                if re.fullmatch(r"\d+(?:\.\d+)?", name):
+                    continue
+                first = _cell(row, 0)
+                if (
+                    first
+                    and first != name
+                    and not re.fullmatch(r"\d+(?:\.\d+)?", first)
+                    and any(
+                        token in first
+                        for token in ("分", "维度", "KPI", "综合", "关键", "一、", "二、", "三、", "四、", "五、")
+                    )
+                ):
+                    dimension = first
+                match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*分?", raw_points)
+                if not match:
+                    continue
+                points = float(match[1])
+                source = f"{block['source']}第{row_no}行"
+                existing = next((m for m in metrics if m["name"] == name), None)
+                if existing:
+                    if existing["max_score"] != points:
+                        issues.append(
+                            f"{name}：正文为{existing['max_score']:g}分，{source}为{points:g}分。"
+                            "当前以首次完整评分标准为依据，发布前须核对并确认。"
+                        )
+                    continue
+                if appendix:
+                    continue
+                description = _cell(row, description_col)
+                if not description:
+                    target = _cell(row, target_col)
+                    description = f"按原文目标：{target}" if target else "按原文标准评定"
+                    issues.append(f"{source}：{name}缺少评分说明，发布前须补充并确认。")
+                metrics.append(
+                    {
+                        "code": f"KPI_{len(metrics) + 1}",
+                        "name": name,
+                        "type": "narrative",
+                        "weight": points,
+                        "max_score": points,
+                        "scoring_method": "manager_review",
+                        "scoring_description": description,
+                        "dimension": dimension,
+                        "source": source,
+                        "rules": [],
+                    }
+                )
+            _append_paired_metrics(header, rows, index, block["source"], dimension, metrics)
     if not metrics:
         return None
-    if any(
-        str(cell).startswith("=")
-        for block in blocks
-        for row in block.get("rows", [])
-        for cell in row
-    ):
-        from .scheme_service import fail
-
-        fail("配置不允许使用公式")
+    total = sum(m["max_score"] for m in metrics)
+    if abs(total - 100) > 1e-9:
+        issues.append(
+            f"指标合计 {total:g} 分，不是100分；发布前须核对分值/权重，系统不会自动归一化。"
+        )
     if grades:
         issues.append(
             "等级按原文保留，未自动补齐边界或转换自然语言；主管须结合实际总分填写等级及判定依据。"
         )
-    if not grades:
+    else:
         issues.append("未识别到等级及总分区间，请在原文中核对并配置等级后发布。")
     if adjustments:
         issues.append("识别到加减分条款，请核对加减分上下限；系统不从自然语言猜测封顶值。")
@@ -213,5 +456,68 @@ def parse_document(content: bytes, filename: str, defaults: dict) -> dict | None
             "adjustment_max": 0,
             "grading_mode": "manager_confirmed",
             "base_score": sum(m["max_score"] for m in metrics),
+            "person_name": _find_person_name(blocks),
         },
     }
+
+
+def ensure_default_grades(payload: dict) -> dict:
+    """手工导入时补公司默认等级；自动同步仍保持“无等级不发布”。"""
+    document = payload.setdefault("document", {})
+    if document.get("grade_rules"):
+        return payload
+    document["grade_rules"] = _default_grade_rules()
+    document.setdefault("issues", []).append(
+        "原文未提供等级及总分区间，已按公司默认 A/B/C/D（90/80/70/60）生成，请核对后确认。"
+    )
+    return payload
+
+
+def parse_documents(content: bytes, filename: str, defaults: dict) -> list[dict]:
+    """一份工作簿里多个岗位工作表时，按工作表拆成多套方案。"""
+    blocks = extract_blocks(content, filename)
+    if filename.lower().endswith(".docx"):
+        payload = _parse_blocks(blocks, content, filename, defaults)
+        return [payload] if payload else []
+    groups: dict[str, list[dict]] = {}
+    for block in blocks:
+        if "rows" in block:
+            groups.setdefault(block["source"], []).append(block)
+    metric_groups = []
+    for name, group in groups.items():
+        payload = _parse_blocks(group, content, filename, defaults)
+        if payload:
+            metric_groups.append((name, payload))
+    shared_sheets = {b["source"] for b in blocks if "rows" in b} & {
+        "等级",
+        "等级规则",
+        "评分区间",
+        "加减分",
+        "表单字段",
+        "指标明细",
+    }
+    separates_roles = (
+        len(metric_groups) >= 2
+        and not shared_sheets
+        and all(
+            sum(m["max_score"] for m in payload["metrics"]) >= 80
+            for _, payload in metric_groups
+        )
+    )
+    if not separates_roles:
+        payload = _parse_blocks(blocks, content, filename, defaults)
+        return [payload] if payload else []
+    payloads = []
+    for name, payload in metric_groups:
+        payload["name"] = f"{payload['name']} - {name}"
+        suffix = hashlib.sha256(name.encode("utf-8")).hexdigest()[:6]
+        payload["code"] = f"{payload['code']}_{suffix}"
+        payload["document"]["sheet"] = name
+        payloads.append(payload)
+    return payloads
+
+
+def parse_document(content: bytes, filename: str, defaults: dict) -> dict | None:
+    """兼容旧调用：多工作表时返回第一套；新导入请用 ``parse_documents``。"""
+    payloads = parse_documents(content, filename, defaults)
+    return payloads[0] if payloads else None

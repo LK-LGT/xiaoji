@@ -442,20 +442,23 @@ def read_workbook(content, mapping):
 
 
 def preview_import(db, batch):
-    from .scheme_document import parse_document
+    from .scheme_document import ensure_default_grades, parse_documents
 
-    document_payload = parse_document(
+    document_payloads = parse_documents(
         batch.source_file, batch.file_name, batch.mapping.get("_defaults", {})
     )
-    if document_payload:
-        document_payload["fields"] = default_fields(document_payload["metrics"])
+    if document_payloads:
+        for payload in document_payloads:
+            ensure_default_grades(payload)
+            payload["fields"] = default_fields(payload["metrics"])
+        warning = "已提取业务文档，请导入草稿后核对适用范围、正文与附录差异、加减分和等级原文；核对完成前不可发布。"
+        if len(document_payloads) > 1:
+            warning += f" 检测到 {len(document_payloads)} 个岗位工作表，已按工作表拆成多套方案。"
         batch.preview = {
-            "schemes": [document_payload],
+            "schemes": document_payloads,
             "errors": [],
-            "warnings": [
-                "已提取业务文档，请导入草稿后核对适用范围、正文与附录差异、加减分和等级原文；核对完成前不可发布。"
-            ],
-            "scheme_count": 1,
+            "warnings": [warning],
+            "scheme_count": len(document_payloads),
         }
         batch.status = "validated"
         return batch.preview
