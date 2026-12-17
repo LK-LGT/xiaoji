@@ -403,3 +403,47 @@ def test_department_filter_limits_rates_and_abnormal_employees(client):
         "E_EMP2",
         "E_SOLO",
     }
+
+
+# ---------------------------------------------------------------------------
+# 当日未结算（Todo）不计旷工（2026-12-17 修复：休息员工当日被误判旷工）
+# ---------------------------------------------------------------------------
+
+
+def test_todo_pending_records_are_not_counted_as_absent(client, org):
+    """飞书当日未结算记录（Todo/Todo，含休息员工）不能判旷工/计入应出勤。"""
+    from datetime import date as _date
+
+    pending_emp = Employee(id="E_TODO", name="待结算员工", department_id="D_BIZ")
+    pending_emp.employment_status = "active"
+    pending_emp.account_status = "enabled"
+    org.add(pending_emp)
+    org.flush()
+    org.add(
+        AttendanceRecord(
+            employee_id="E_TODO",
+            work_date=DAY,
+            shift_seq=0,
+            task_shift_type=0,
+            check_in_result="Todo",
+            check_out_result="Todo",
+            check_in_time=None,
+            check_out_time=None,
+            anomaly_types=[],
+        )
+    )
+    org.flush()
+
+    data = _dashboard(client)
+    summary = data["summary"]
+    assert summary["expected_count"] == 7
+    assert summary["actual_count"] == 6
+    assert summary["absent_count"] == 1
+    assert all(row["employee_id"] != "E_TODO" for row in data["abnormal_employees"])
+    detail = {row["employee_id"]: row for row in data["records"]}
+    assert detail["E_TODO"]["status"] == "待打卡"
+    biz = {row["department_name"]: row for row in data["department_attendance_stats"]}
+    assert biz["业务部"]["expected_count"] == 4
+    assert biz["业务部"]["absent_count"] == 0
+    ranking = data["work_hours_ranking"]
+    assert all(row["employee_id"] != "E_TODO" for row in ranking)

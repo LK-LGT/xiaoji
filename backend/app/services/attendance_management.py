@@ -9,6 +9,9 @@
 - 实际出勤：应出勤员工中当天有任意实际打卡时间（``check_in_time`` /
   ``check_out_time`` 非空）；
 - 迟到 / 早退 / 缺卡：沿用同步归类写入的 ``anomaly_types``；
+- 待结算：上下班结果均为 ``Todo``（飞书当日未结算，休息员工当日也会返回
+  ``Todo``），不判旷工、不计入应出勤，明细状态显示「待打卡」，次日结算后
+  再按正式结果统计；
 - 旷工：应出勤但当天上下班均无实际打卡时间；
 - 工时：``check_out_time - check_in_time``（秒 / 3600，负值或缺失按 0）。
 
@@ -50,6 +53,15 @@ def is_rest_record(record: AttendanceRecord) -> bool:
     )
 
 
+def is_pending_record(record: AttendanceRecord) -> bool:
+    """是否飞书当日未结算记录（上下班结果均为 Todo）。
+
+    飞书对当天记录尚未结算时统一返回 Todo，休息员工也会是 Todo/Todo，
+    不能据此判旷工；次日同步结算后会变为 NoNeedCheck / Lack 等。
+    """
+    return record.check_in_result == "Todo" and record.check_out_result == "Todo"
+
+
 def has_punch(record: AttendanceRecord) -> bool:
     """当天是否有实际打卡时间。"""
     return record.check_in_time is not None or record.check_out_time is not None
@@ -69,6 +81,8 @@ def record_status(record: AttendanceRecord) -> str:
     """明细行状态标签。"""
     if is_rest_record(record):
         return "休息"
+    if is_pending_record(record):
+        return "待打卡"
     if not has_punch(record):
         return "旷工"
     anomalies = set(record.anomaly_types or [])
@@ -166,7 +180,11 @@ def build_management_dashboard(
         records = records_by_employee.get(employee_id, [])
         if not records:
             continue
-        work_records = [row for row in records if not is_rest_record(row)]
+        work_records = [
+            row
+            for row in records
+            if not is_rest_record(row) and not is_pending_record(row)
+        ]
         if not work_records:
             continue
         expected_ids.add(employee_id)
@@ -278,10 +296,12 @@ def build_management_dashboard(
         work_records = [
             row
             for row in records_by_employee.get(employee_id, [])
-            if not is_rest_record(row)
+            if not is_rest_record(row) and not is_pending_record(row)
         ]
         statuses = [record_status(row) for row in work_records]
-        abnormal_statuses = [s for s in statuses if s not in ("正常", "休息")]
+        abnormal_statuses = [
+            s for s in statuses if s not in ("正常", "休息", "待打卡")
+        ]
         if not abnormal_statuses:
             continue
         anomaly_list: list[str] = []
