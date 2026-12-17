@@ -9,9 +9,9 @@
 - 实际出勤：应出勤员工中当天有任意实际打卡时间（``check_in_time`` /
   ``check_out_time`` 非空）；
 - 迟到 / 早退 / 缺卡：沿用同步归类写入的 ``anomaly_types``；
-- 待结算：上下班结果均为 ``Todo``（飞书当日未结算，休息员工当日也会返回
-  ``Todo``），不判旷工、不计入应出勤，明细状态显示「待打卡」，次日结算后
-  再按正式结果统计；
+- 待结算：无实际打卡且上下班结果含 ``Todo``（飞书当日未结算，休息员工当日
+  也会返回 ``Todo`` 或 ``Lack/Todo``），不判旷工、不计入应出勤，明细状态
+  显示「待打卡」，次日结算后再按正式结果统计；
 - 旷工：应出勤但当天上下班均无实际打卡时间；
 - 工时：``check_out_time - check_in_time``（秒 / 3600，负值或缺失按 0）。
 
@@ -54,12 +54,15 @@ def is_rest_record(record: AttendanceRecord) -> bool:
 
 
 def is_pending_record(record: AttendanceRecord) -> bool:
-    """是否飞书当日未结算记录（上下班结果均为 Todo）。
+    """是否飞书当日未结算记录（无打卡且结果含 Todo）。
 
-    飞书对当天记录尚未结算时统一返回 Todo，休息员工也会是 Todo/Todo，
-    不能据此判旷工；次日同步结算后会变为 NoNeedCheck / Lack 等。
+    飞书对当天记录尚未结算时返回 Todo：休息员工当天也可能是 Todo/Todo 或
+    Lack/Todo（次日结算后才变 NoNeedCheck），不能据此判旷工；已打卡的记录
+    （如 Normal/Todo 下班待打卡）仍按正常出勤统计。
     """
-    return record.check_in_result == "Todo" and record.check_out_result == "Todo"
+    if record.check_in_time is not None or record.check_out_time is not None:
+        return False
+    return "Todo" in (record.check_in_result, record.check_out_result)
 
 
 def has_punch(record: AttendanceRecord) -> bool:

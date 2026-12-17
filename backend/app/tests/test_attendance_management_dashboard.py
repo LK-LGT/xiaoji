@@ -447,3 +447,33 @@ def test_todo_pending_records_are_not_counted_as_absent(client, org):
     assert biz["业务部"]["absent_count"] == 0
     ranking = data["work_hours_ranking"]
     assert all(row["employee_id"] != "E_TODO" for row in ranking)
+
+
+def test_lack_todo_without_punch_is_pending_not_absent(client, org):
+    """当日 Lack/Todo 且无打卡（排班休息当日也可能是这种结果）不算旷工。"""
+    emp = Employee(id="E_TODO2", name="休息待结算", department_id="D_BIZ")
+    emp.employment_status = "active"
+    emp.account_status = "enabled"
+    org.add(emp)
+    org.flush()
+    org.add(
+        AttendanceRecord(
+            employee_id="E_TODO2",
+            work_date=DAY,
+            shift_seq=0,
+            task_shift_type=0,
+            check_in_result="Lack",
+            check_out_result="Todo",
+            check_in_time=None,
+            check_out_time=None,
+            anomaly_types=["missing_punch"],
+        )
+    )
+    org.flush()
+
+    data = _dashboard(client)
+    assert data["summary"]["expected_count"] == 7
+    assert data["summary"]["absent_count"] == 1
+    assert all(row["employee_id"] != "E_TODO2" for row in data["abnormal_employees"])
+    detail = {row["employee_id"]: row for row in data["records"]}
+    assert detail["E_TODO2"]["status"] == "待打卡"
