@@ -33,7 +33,7 @@ from ...domain.models import (
     EmployeeDepartment,
 )
 from ...exceptions import PermissionDenied, RecordNotFound
-from ...services import attendance_stats, evidence_service
+from ...services import attendance_management, attendance_stats, evidence_service
 from ...services.access_control import (
     AccessContext,
     PermissionAction,
@@ -97,6 +97,17 @@ def _require_sync_permission(db: Session, current_user: Employee) -> None:
             user_id=current_user.id,
             action="sync_attendance",
             resource="attendance synchronization",
+        )
+
+
+def _require_management_permission(db: Session, current_user: Employee) -> None:
+    """【考勤管理】板块接口权限：仅人事部（hr）与系统管理员（admin）。"""
+    context = build_access_context(db, current_user)
+    if not context.has_permission(PermissionAction.VIEW_ATTENDANCE_MANAGEMENT):
+        raise PermissionDenied(
+            user_id=current_user.id,
+            action="view_attendance_management",
+            resource="attendance management dashboard",
         )
 
 
@@ -229,6 +240,28 @@ def sync_attendance(
         client.close()
 
     return {"code": 0, "data": report.as_dict()}
+
+
+@router.get("/management/dashboard")
+def get_attendance_management_dashboard(
+    date: str | None = Query(default=None, description="日期 YYYY-MM-DD，默认今天"),
+    department_id: str | None = Query(default=None, description="按部门筛选"),
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """【考勤管理】独立板块数据面板（仅 HR / 系统管理员）。
+
+    数据来自已有考勤同步写入的 ``attendance_record``，统计口径沿用现有
+    出勤逻辑。非 hr / admin 直接访问一律 403。
+    """
+    _require_management_permission(db, current_user)
+    target_date = (
+        _parse_date(date, "date") if date else datetime.now().astimezone().date()
+    )
+    data = attendance_management.build_management_dashboard(
+        db, target_date, department_id=department_id
+    )
+    return {"code": 0, "data": data}
 
 
 @router.get("/summary")

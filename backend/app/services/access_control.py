@@ -57,6 +57,12 @@ class PermissionAction(StrEnum):
     MANAGE_SYSTEM_CONFIG = "manage_system_config"
     SYNC_ORGANIZATION = "sync_organization"
     SYNC_ATTENDANCE = "sync_attendance"
+    #: ★ 2026-12-17：考勤管理独立板块（看板 / 统计 / 明细）。
+    #:
+    #: ⚠️ 仅授予**人事部（hr）**与**系统管理员（admin）**；
+    #:    其他角色（员工 / 主管 / 部门负责人等）既看不到菜单，
+    #:    直接访问接口也会被 403 拦截。
+    VIEW_ATTENDANCE_MANAGEMENT = "view_attendance_management"
     #: ★ 2026-11-27：企业知识库的**写**操作（上传 / 换版 / 停用 / 删除 / 同步）。
     #:
     #: ⚠️ **为什么单独一个权限位**
@@ -590,6 +596,8 @@ def build_access_context(db: Session, employee: Employee) -> AccessContext:
                 #   知识文档是 **AI 检索的依据来源** ⇒ 停用 / 删除一篇
                 #   = 直接改变 AI 的回答依据 ⇒ 必须有独立权限位。
                 PermissionAction.MANAGE_KNOWLEDGE,
+                # ★ 2026-12-17：考勤管理独立板块（仅 HR / 管理员）。
+                PermissionAction.VIEW_ATTENDANCE_MANAGEMENT,
             }
         )
 
@@ -601,6 +609,8 @@ def build_access_context(db: Session, employee: Employee) -> AccessContext:
                 PermissionAction.MANAGE_DEPARTMENT_CONFIG,
                 PermissionAction.SYNC_ORGANIZATION,
                 PermissionAction.SYNC_ATTENDANCE,
+                # ★ 2026-12-17：考勤管理独立板块（仅 HR / 管理员）。
+                PermissionAction.VIEW_ATTENDANCE_MANAGEMENT,
                 PermissionAction.VIEW_AUDIT_LOG,
                 # ⚠️ **2026-11-26 补** —— 系统管理员也要能**管员工**。
                 #

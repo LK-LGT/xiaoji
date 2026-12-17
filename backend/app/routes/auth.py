@@ -283,6 +283,8 @@ ROLE_UI_PERMISSIONS: dict[str, list[str]] = {
         "weekly-report:employee-template:manage",
         # 飞书组织同步管理（触发同步 / 查看批次、失败、对账）
         "system:feishu-sync:manage",
+        # ★ 2026-12-17：考勤管理独立板块（仅 HR / 管理员可看菜单与页面）
+        "system:attendance-management:view",
         # ★ BP-1：百度网盘产出校验管理（授权 / 手动取数 / 查看快照与批次）
         # ⚠️ 独立权限位 —— 授权动作涉及第三方账号凭证，必须 HR/管理员专属。
         "system:pan-verification:manage",
@@ -317,6 +319,8 @@ ROLE_UI_PERMISSIONS: dict[str, list[str]] = {
         "weekly-report:employee-template:manage",
         # 飞书组织同步管理（触发同步 / 查看批次、失败、对账）
         "system:feishu-sync:manage",
+        # ★ 2026-12-17：考勤管理独立板块（仅 HR / 管理员可看菜单与页面）
+        "system:attendance-management:view",
         # ★ BP-1：百度网盘产出校验管理（授权 / 手动取数 / 查看快照与批次）
         # ⚠️ 管理员同 HR —— 授权动作涉及第三方账号凭证。
         "system:pan-verification:manage",

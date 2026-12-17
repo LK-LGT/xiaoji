@@ -610,3 +610,120 @@ export async function fetchAttendanceDisputes(
     },
   )
 }
+
+// ---------------------------------------------------------------------------
+// 【考勤管理】独立板块（需求 2026-12-17，仅 HR / 管理员）
+// ---------------------------------------------------------------------------
+
+/** 考勤管理看板顶部统计。 */
+export interface AttendanceManagementSummary {
+  expected_count: number
+  actual_count: number
+  attendance_rate: number
+  absence_rate: number
+  late_count: number
+  early_leave_count: number
+  absent_count: number
+  missing_punch_count: number
+  total_work_hours: number
+}
+
+/** 各部门工时分布 / 迟到统计。 */
+export interface AttendanceDepartmentStat {
+  department_id: string | null
+  department_name: string
+  total_hours?: number
+  late_count?: number
+  employee_count: number
+}
+
+/** 部门出勤率 / 缺勤率统计。 */
+export interface AttendanceDepartmentAttendanceStat {
+  department_id: string | null
+  department_name: string
+  expected_count: number
+  actual_count: number
+  absent_count: number
+  attendance_rate: number
+  absence_rate: number
+  late_count: number
+  early_leave_count: number
+  missing_punch_count: number
+  total_hours: number
+}
+
+/** 当日考勤异常员工。 */
+export interface AttendanceAbnormalEmployee {
+  employee_id: string
+  employee_name: string
+  department_id: string | null
+  department_name: string
+  work_date: string
+  status: string
+  anomaly_types: string[]
+  check_in_time: number | null
+  check_out_time: number | null
+  work_hours: number
+}
+
+/** 工时排行榜条目。 */
+export interface AttendanceRankingItem {
+  employee_id: string
+  employee_name: string
+  department_id: string | null
+  department_name: string
+  work_hours: number
+}
+
+/** 明细考勤记录。 */
+export interface AttendanceManagementRecord {
+  id: string
+  employee_id: string
+  employee_name: string
+  department_id: string | null
+  department_name: string
+  work_date: string
+  shift_seq: number
+  task_shift_type: number
+  check_in_result: string | null
+  check_out_result: string | null
+  check_in_time: number | null
+  check_out_time: number | null
+  check_in_location: string | null
+  check_out_location: string | null
+  is_field: boolean
+  anomaly_types: string[]
+  work_hours: number
+  status: string
+}
+
+/** 【考勤管理】看板响应。 */
+export interface AttendanceManagementDashboard {
+  date: string
+  department_id: string | null
+  departments: { id: string; name: string }[]
+  summary: AttendanceManagementSummary
+  department_hours: AttendanceDepartmentStat[]
+  department_late_stats: AttendanceDepartmentStat[]
+  department_attendance_stats: AttendanceDepartmentAttendanceStat[]
+  abnormal_employees: AttendanceAbnormalEmployee[]
+  work_hours_ranking: AttendanceRankingItem[]
+  records: AttendanceManagementRecord[]
+  disclaimer: string
+}
+
+/** 查询某天 / 某部门的考勤管理看板。 */
+export async function fetchAttendanceManagementDashboard(params: {
+  date?: string
+  departmentId?: string | null
+}) {
+  return http.get<AttendanceManagementDashboard, AttendanceManagementDashboard>(
+    '/attendance/management/dashboard',
+    {
+      params: {
+        date: params.date || undefined,
+        department_id: params.departmentId || undefined,
+      },
+    },
+  )
+}
