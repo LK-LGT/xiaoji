@@ -82,6 +82,7 @@ def get_scheduler_status() -> dict[str, Any]:
         "hour": int(settings.feishu_attendance_sync_hour),
         "minute": int(settings.feishu_attendance_sync_minute),
         "lookbackDays": int(settings.feishu_attendance_sync_lookback_days),
+        "intervalMinutes": _interval_minutes(),
         "started": bool(_state.get("started")),
         "lastRunAt": (
             _state["last_run_at"].isoformat() if _state.get("last_run_at") else None
@@ -104,9 +105,18 @@ def _lookback_days() -> int:
     return max(1, min(_MAX_LOOKBACK_DAYS, int(settings.feishu_attendance_sync_lookback_days)))
 
 
+def _interval_minutes() -> int:
+    """轮询间隔（分钟）；<=0 表示每天固定时刻模式。"""
+    return max(0, int(getattr(settings, "feishu_attendance_sync_interval_minutes", 0) or 0))
+
+
 def _date_range(today: date) -> tuple[date, date]:
-    """返回 (start, end)：end 是昨天，start 往前推 lookback-1 天。"""
-    end = today - timedelta(days=1)
+    """返回 (start, end)。
+
+    - 每天固定时刻模式：end 是昨天（当天考勤尚未结算）；
+    - 间隔轮询模式：end 是今天，便于当天数据近实时可见。
+    """
+    end = today if _interval_minutes() > 0 else today - timedelta(days=1)
     start = end - timedelta(days=_lookback_days() - 1)
     return start, end
 
@@ -252,6 +262,12 @@ def _run_once_with_lock(
 
 
 def _should_run(now: datetime) -> bool:
+    interval = _interval_minutes()
+    if interval > 0:
+        last_run = _state.get("last_run_at")
+        if last_run is None:
+            return True
+        return now - last_run >= timedelta(minutes=interval)
     if _state.get("last_run_date") == now.date().isoformat():
         return False
     target_minutes = int(settings.feishu_attendance_sync_hour) * 60 + int(
@@ -306,12 +322,19 @@ def start() -> None:
     )
     _thread.start()
     _set_state(started=True)
-    logger.info(
-        "飞书考勤同步已启动（每天 %02d:%02d，回溯 %s 天）",
-        int(settings.feishu_attendance_sync_hour),
-        int(settings.feishu_attendance_sync_minute),
-        _lookback_days(),
-    )
+    if _interval_minutes() > 0:
+        logger.info(
+            "飞书考勤同步已启动（每 %s 分钟增量同步，窗口含今天，回溯 %s 天）",
+            _interval_minutes(),
+            _lookback_days(),
+        )
+    else:
+        logger.info(
+            "飞书考勤同步已启动（每天 %02d:%02d，回溯 %s 天）",
+            int(settings.feishu_attendance_sync_hour),
+            int(settings.feishu_attendance_sync_minute),
+            _lookback_days(),
+        )
 
 
 def stop() -> None:

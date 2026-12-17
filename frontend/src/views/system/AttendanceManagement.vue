@@ -33,6 +33,12 @@
           />
         </el-select>
         <el-button :icon="Refresh" :loading="loading" @click="loadDashboard">刷新</el-button>
+        <el-button
+          type="primary"
+          :icon="Refresh"
+          :loading="syncing"
+          @click="syncAndRefresh"
+        >同步并刷新</el-button>
       </div>
     </div>
 
@@ -280,6 +286,7 @@ import { computed, onMounted, ref } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import {
   fetchAttendanceManagementDashboard,
+  triggerAttendanceSync,
   type AttendanceAbnormalEmployee,
   type AttendanceDepartmentAttendanceStat,
   type AttendanceDepartmentStat,
@@ -288,6 +295,7 @@ import {
 } from '@/api/attendance'
 
 const loading = ref(false)
+const syncing = ref(false)
 const error = ref('')
 const dashboard = ref<AttendanceManagementDashboard | null>(null)
 
@@ -387,6 +395,22 @@ async function loadDashboard() {
     error.value = err instanceof Error ? err.message : '考勤数据加载失败'
   } finally {
     loading.value = false
+  }
+}
+
+async function syncAndRefresh() {
+  syncing.value = true
+  error.value = ''
+  try {
+    await triggerAttendanceSync({
+      startDate: selectedDate.value,
+      endDate: selectedDate.value,
+    })
+    await loadDashboard()
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '考勤同步失败'
+  } finally {
+    syncing.value = false
   }
 }
 

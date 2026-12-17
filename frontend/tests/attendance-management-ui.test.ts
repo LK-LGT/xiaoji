@@ -62,3 +62,9 @@ test('看板展示各部门出勤率 / 缺勤率以及异常员工清单', () =>
   assert.match(view, /department_attendance_stats/)
   assert.match(view, /abnormal_employees/)
 })
+
+test('看板提供「同步并刷新」按钮，同步当前日期后重新加载数据', () => {
+  assert.match(view, /同步并刷新/)
+  assert.match(view, /triggerAttendanceSync/)
+  assert.match(view, /syncAndRefresh/)
+})

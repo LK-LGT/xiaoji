@@ -239,3 +239,32 @@ def test_默认关闭时不启动线程(monkeypatch):
 
     assert scheduler._thread is None
     assert scheduler.get_scheduler_status()["started"] is False
+
+
+def test_间隔模式按间隔触发(monkeypatch):
+    monkeypatch.setattr(settings, "feishu_attendance_sync_interval_minutes", 30)
+    scheduler._state["last_run_at"] = None
+
+    assert scheduler._should_run(datetime(2026, 12, 4, 10, 0)) is True
+
+    scheduler._state["last_run_at"] = datetime(2026, 12, 4, 10, 0)
+    assert scheduler._should_run(datetime(2026, 12, 4, 10, 29)) is False
+    assert scheduler._should_run(datetime(2026, 12, 4, 10, 30)) is True
+
+
+def test_间隔模式同步窗口包含今天(db, employees, monkeypatch):
+    monkeypatch.setattr(settings, "feishu_attendance_sync_lookback_days", 7)
+    monkeypatch.setattr(settings, "feishu_attendance_sync_interval_minutes", 30)
+    client = FakeAttendanceClient()
+
+    result = scheduler.run_once(today=date(2026, 12, 4), db=db, client=client)
+
+    assert result["start_date"] == "2026-11-28"
+    assert result["end_date"] == "2026-12-04"
+    assert client.calls[0]["end_date"] == "20261204"
+
+
+def test_状态包含间隔配置(monkeypatch):
+    monkeypatch.setattr(settings, "feishu_attendance_sync_interval_minutes", 30)
+
+    assert scheduler.get_scheduler_status()["intervalMinutes"] == 30

@@ -446,6 +446,9 @@ class Settings(BaseSettings):
     feishu_attendance_sync_minute: int = 30
     #: 回溯天数（含昨天）。默认 7 天，最多 30 天（飞书单次查询上限）。
     feishu_attendance_sync_lookback_days: int = 7
+    #: 轮询间隔（分钟）。0 = 每天固定时刻跑一次（默认）；
+    #: >0 = 启动后每 N 分钟增量同步一次（窗口含今天），实现近实时。
+    feishu_attendance_sync_interval_minutes: int = 0
 
     # ─────────────────────────────────────────────────────────────
     # ★ 绩效评定表附件格式（2026-11-24，FS-6）—— N8「绩效等级已发布」
