@@ -33,7 +33,12 @@ from ...domain.models import (
     EmployeeDepartment,
 )
 from ...exceptions import PermissionDenied, RecordNotFound
-from ...services import attendance_management, attendance_stats, evidence_service
+from ...services import (
+    attendance_evidence,
+    attendance_management,
+    attendance_stats,
+    evidence_service,
+)
 from ...services.access_control import (
     AccessContext,
     PermissionAction,
@@ -309,6 +314,12 @@ def list_attendance_records(
         ).scalars().all()
     )
 
+    employee = db.get(Employee, employee_id)
+    effective_by_day = (
+        attendance_evidence.effective_types_by_day(db, employee, start, end)
+        if employee is not None
+        else None
+    )
     return {
         "code": 0,
         "data": [
@@ -324,7 +335,12 @@ def list_attendance_records(
                 "check_in_location": row.check_in_location,
                 "check_out_location": row.check_out_location,
                 "is_field": row.is_field,
-                "anomaly_types": list(row.anomaly_types or []),
+                "anomaly_types": (
+                    list(effective_by_day.get(row.work_date, ()))
+                    if effective_by_day is not None
+                    else list(row.anomaly_types or [])
+                ),
+                "raw_anomaly_types": list(row.anomaly_types or []),
                 "as_of": row.as_of.isoformat() if row.as_of else None,
             }
             for row in rows
@@ -436,6 +452,16 @@ def list_visible_attendance_records(
         ).scalars().all()
     )
 
+    effective_by_employee: dict[str, dict[date, tuple[str, ...]] | None] = {}
+    for eid in {row.employee_id for row in rows}:
+        employee_obj = employee_map.get(eid)
+        effective_by_employee[eid] = (
+            attendance_evidence.effective_types_by_day(
+                db, employee_obj, start, end
+            )
+            if employee_obj is not None
+            else None
+        )
     return {
         "code": 0,
         "data": {
@@ -477,7 +503,17 @@ def list_visible_attendance_records(
                     "check_in_location": row.check_in_location,
                     "check_out_location": row.check_out_location,
                     "is_field": row.is_field,
-                    "anomaly_types": list(row.anomaly_types or []),
+                    "anomaly_types": (
+                        list(
+                            effective_by_employee[row.employee_id].get(
+                                row.work_date, ()
+                            )
+                        )
+                        if effective_by_employee.get(row.employee_id)
+                        is not None
+                        else list(row.anomaly_types or [])
+                    ),
+                    "raw_anomaly_types": list(row.anomaly_types or []),
                     "as_of": row.as_of.isoformat() if row.as_of else None,
                 }
                 for row in rows
@@ -504,26 +540,7 @@ def list_attendance_anomalies(
     """
     _require_employee_access(db, current_user, employee_id)
 
-    rows = list(
-        db.execute(
-            select(evidence_service.Evidence).where(
-                evidence_service.Evidence.employee_id == employee_id,
-                evidence_service.Evidence.source.in_(
-                    evidence_service.ATTENDANCE_SOURCES
-                ),
-                evidence_service.Evidence.usage
-                == EvidenceUsage.REFERENCE_ONLY.value,
-            )
-        ).scalars().all()
-    )
-
-    # source_ref 格式：`{employee_id}|{period}|attendance|{anomaly_type}`
-    selected = [
-        r
-        for r in rows
-        if (r.source_ref or "").split("|")[1:2] == [period]
-    ]
-    view = evidence_service.build_attendance_view(selected)
+    view = attendance_evidence.effective_attendance_view(db, employee_id, period)
     return {
         "code": 0,
         "data": {
@@ -927,3 +944,38 @@ def list_anomaly_types(
             {"value": value, "label": labels[value]} for value in labels
         ],
     }
+
+
+@router.get("/rules")
+def get_attendance_rules(
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """多部门差异化考勤规则配置（HR / 管理员）。"""
+    _require_management_permission(db, current_user)
+    from ...services.attendance_rule_config import list_rules
+
+    return {"code": 0, "data": list_rules(db)}
+
+
+@router.put("/rules")
+def update_attendance_rules(
+    payload: dict[str, Any],
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """全量保存规则与部门绑定（校验失败返回 400，不落库）。"""
+    _require_management_permission(db, current_user)
+    from ...services.attendance_rule_config import (
+        RuleConfigError,
+        list_rules,
+        replace_rules,
+    )
+
+    try:
+        replace_rules(db, payload, operator_id=current_user.id)
+    except RuleConfigError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    db.commit()
+    return {"code": 0, "data": list_rules(db)}

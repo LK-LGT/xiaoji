@@ -24,7 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..domain.enums import AttendanceAnomalyType
-from ..domain.models import AttendanceRecord
+from ..domain.models import AttendanceRecord, Employee
 from .attendance_rules import ATTENDANCE_RULE_PRESETS, AttendanceRuleConfig
 
 logger = logging.getLogger(__name__)
@@ -129,6 +129,92 @@ class AttendanceStatisticsService:
         period_absent: dict[str, set[str]] = {}
         period_counts: dict[str, dict[str, int]] = {}
         period_days: dict[str, dict[str, set[str]]] = {}
+
+        from .attendance_rule_config import (
+            load_month_judgments,
+            load_rule_book,
+            resolve_employee_rule,
+        )
+
+        employee = self.db.get(Employee, employee_id)
+        book = load_rule_book(self.db)
+        rule = (
+            resolve_employee_rule(employee, employee.department_id, book)
+            if employee is not None
+            else None
+        )
+        if rule is not None and not rule.is_legacy:
+            for row in rows:
+                day_text = row.work_date.isoformat()
+                worked_dates.add(day_text)
+                month_key = f"{row.work_date.year:04d}-{row.work_date.month:02d}"
+                period_records[month_key] = period_records.get(month_key, 0) + 1
+                period_absent.setdefault(month_key, set())
+                period_counts.setdefault(
+                    month_key, {t: 0 for t in ALL_ANOMALY_TYPES}
+                )
+                period_days.setdefault(
+                    month_key, {t: set() for t in ALL_ANOMALY_TYPES}
+                )
+                if row.as_of and (
+                    latest_as_of is None or row.as_of > latest_as_of
+                ):
+                    latest_as_of = row.as_of
+            months: list[tuple[int, int]] = []
+            cursor = date(start_date.year, start_date.month, 1)
+            while cursor <= end_date:
+                months.append((cursor.year, cursor.month))
+                if cursor.month == 12:
+                    cursor = date(cursor.year + 1, 1, 1)
+                else:
+                    cursor = date(cursor.year, cursor.month + 1, 1)
+            for year, month in months:
+                judgments = load_month_judgments(
+                    self.db, [employee], book, year, month, today=date.today()
+                ).get(employee.id, {})
+                month_key = f"{year:04d}-{month:02d}"
+                for day, day_judgment in sorted(judgments.items()):
+                    if day < start_date or day > end_date:
+                        continue
+                    day_text = day.isoformat()
+                    for atype in day_judgment.anomaly_types:
+                        counts[atype] = counts.get(atype, 0) + 1
+                        days_by_type.setdefault(atype, set()).add(day_text)
+                        period_counts.setdefault(
+                            month_key, {t: 0 for t in ALL_ANOMALY_TYPES}
+                        )[atype] = (
+                            period_counts[month_key].get(atype, 0) + 1
+                        )
+                        period_days.setdefault(
+                            month_key,
+                            {t: set() for t in ALL_ANOMALY_TYPES},
+                        ).setdefault(atype, set()).add(day_text)
+                        if atype in ABSENCE_ANOMALY_TYPES:
+                            absent_dates.add(day_text)
+                            period_absent.setdefault(month_key, set()).add(
+                                day_text
+                            )
+            summary.worked_days = len(worked_dates)
+            summary.absent_days = len(absent_dates)
+            summary.anomaly_counts = {k: v for k, v in counts.items() if v > 0}
+            summary.anomaly_days = {
+                k: len(v) for k, v in days_by_type.items() if v
+            }
+            summary.as_of = latest_as_of.isoformat() if latest_as_of else None
+            summary.by_period = {
+                key: {
+                    "total_records": period_records[key],
+                    "absent_days": len(period_absent.get(key, set())),
+                    "anomaly_counts": {
+                        k: v for k, v in period_counts[key].items() if v > 0
+                    },
+                    "anomaly_days": {
+                        k: len(v) for k, v in period_days[key].items() if v
+                    },
+                }
+                for key in sorted(period_records)
+            }
+            return summary
 
         for row in rows:
             day_text = row.work_date.isoformat()

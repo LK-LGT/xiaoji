@@ -39,6 +39,7 @@
           :loading="syncing"
           @click="syncAndRefresh"
         >同步并刷新</el-button>
+        <el-button :icon="Setting" @click="openRules">考勤规则</el-button>
       </div>
     </div>
 
@@ -141,6 +142,18 @@
         <strong>{{ summary.missing_punch_count }}</strong>
         <small>缺少上班 / 下班打卡</small>
       </div>
+      <div
+        class="metric clickable"
+        role="button"
+        tabindex="0"
+        aria-label="当日休假"
+        @click="openDrilldown('leave_count')"
+        @keydown.enter="openDrilldown('leave_count')"
+      >
+        <span class="metric-label">当日休假<el-icon class="metric-arrow"><ArrowRight /></el-icon></span>
+        <strong>{{ summary.leave_count }}</strong>
+        <small>休息日 {{ summary.rest_day_count }} · 事假 {{ summary.personal_leave_count }} · 年假 {{ summary.annual_leave_count }}</small>
+      </div>
     </div>
 
     <!-- 各部门出勤率 / 缺勤率 + 异常员工清单 -->
@@ -208,7 +221,10 @@
           <el-table-column prop="department_name" label="部门" min-width="110" show-overflow-tooltip />
           <el-table-column label="异常" width="110">
             <template #default="{ row }">
-              <el-tag :type="statusTagType(row.status)">{{ row.status }}</el-tag>
+              <el-tag
+                :type="statusTagType(row.status)"
+                :class="['status-tag', statusTagClass(row.status)]"
+              >{{ row.status }}</el-tag>
             </template>
           </el-table-column>
           <el-table-column label="上班打卡" width="90">
@@ -307,8 +323,7 @@
         <el-table-column prop="department_name" label="部门" min-width="120" />
         <el-table-column label="班次" width="110">
           <template #default="{ row }">
-            <span v-if="row.shift_time">{{ row.shift_time }}</span>
-            <span v-else class="muted-text">未排班</span>
+            <span :class="{ 'muted-text': shiftIsMuted(row) }">{{ shiftDisplay(row) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="上班打卡" width="100">
@@ -322,12 +337,16 @@
         </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
-            <el-tag :type="statusTagType(row.status)" size="small">{{ row.status }}</el-tag>
+            <el-tag
+              :type="statusTagType(row.status)"
+              :class="['status-tag', statusTagClass(row.status)]"
+              size="small"
+            >{{ row.status }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="原始结果" min-width="160">
           <template #default="{ row }">
-            {{ row.check_in_result || '-' }} / {{ row.check_out_result || '-' }}
+            {{ rawResultDisplay(row) }}
           </template>
         </el-table-column>
       </el-table>
@@ -362,7 +381,11 @@
           />
         </el-select>
         <span class="drilldown-summary">
-          {{ drilldownMetricLabel }} {{ drilldownBaseRows.length }} 人
+          <template v-if="isLeaveDrilldown">
+            当日休假 {{ summary.leave_count }} 人（休息日 {{ summary.rest_day_count }} 人 /
+            事假 {{ summary.personal_leave_count }} 人 / 年假 {{ summary.annual_leave_count }} 人）
+          </template>
+          <template v-else>{{ drilldownMetricLabel }} {{ drilldownBaseRows.length }} 人</template>
           <template v-if="drilldownRows.length !== drilldownBaseRows.length">
             （筛选后 {{ drilldownRows.length }} 人）
           </template>
@@ -380,44 +403,136 @@
         stripe
         size="small"
         class="mt16 mgmt-table"
-        empty-text="暂无相关记录"
+        :empty-text="drilldownEmptyText"
       >
         <el-table-column prop="employee_name" label="姓名" width="100" />
         <el-table-column prop="department_name" label="部门" min-width="120" show-overflow-tooltip />
         <el-table-column label="岗位" min-width="120" show-overflow-tooltip>
           <template #default="{ row }">{{ row.position || '-' }}</template>
         </el-table-column>
-        <el-table-column label="班次时间" width="120">
-          <template #default="{ row }">
-            <span v-if="row.shift_time">{{ row.shift_time }}</span>
-            <span v-else class="muted-text">未排班</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="上班打卡" width="100">
-          <template #default="{ row }">{{ formatTime(row.check_in_time) }}</template>
-        </el-table-column>
-        <el-table-column label="下班打卡" width="100">
-          <template #default="{ row }">{{ formatTime(row.check_out_time) }}</template>
-        </el-table-column>
-        <el-table-column prop="anomaly_detail" label="异常说明" min-width="160" show-overflow-tooltip />
+        <template v-if="isLeaveDrilldown">
+          <el-table-column prop="leave_type" label="休假类型" width="120" />
+          <el-table-column label="休假时间" width="140">
+            <template #default="{ row }">{{ row.leave_time || '全天' }}</template>
+          </el-table-column>
+        </template>
+        <template v-else>
+          <el-table-column label="班次时间" width="120">
+            <template #default="{ row }">
+              <span v-if="row.shift_time">{{ row.shift_time }}</span>
+              <span v-else class="muted-text">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="上班打卡" width="100">
+            <template #default="{ row }">{{ formatTime(row.check_in_time) }}</template>
+          </el-table-column>
+          <el-table-column label="下班打卡" width="100">
+            <template #default="{ row }">{{ formatTime(row.check_out_time) }}</template>
+          </el-table-column>
+          <el-table-column prop="anomaly_detail" label="异常说明" min-width="160" show-overflow-tooltip />
+        </template>
       </el-table>
+    </el-drawer>
+
+    <!-- 多部门差异化考勤规则配置 -->
+    <el-drawer v-model="rulesVisible" title="部门考勤规则" size="72%" destroy-on-close>
+      <el-alert
+        type="info"
+        :closable="false"
+        title="规则绑定到部门后对其全部下级部门生效；同一部门及其上下级不能重复绑定。修改保存后，看板、明细、异常名单、周期提醒与评分参考证据立即按新规则重算。"
+      />
+      <div v-if="rulesLoading" class="rules-loading">加载中…</div>
+      <template v-else>
+        <div v-for="(rule, idx) in ruleDraft" :key="idx" class="rule-card">
+          <div class="rule-head">
+            <el-input v-model="rule.rule_name" style="width: 220px" placeholder="规则名称" />
+            <el-select v-model="rule.rule_type" style="width: 160px">
+              <el-option
+                v-for="opt in RULE_TYPE_OPTIONS"
+                :key="opt.value"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </el-select>
+            <el-switch v-model="rule.enabled" active-text="启用" />
+            <el-button link type="danger" @click="ruleDraft.splice(idx, 1)">删除规则</el-button>
+          </div>
+          <div class="rule-config">
+            <template v-if="rule.rule_type === 'flex_time' || rule.rule_type === 'fixed_time'">
+              <label>上班 <el-input v-model="rule.config.start" style="width: 90px" placeholder="10:00" /></label>
+              <label>下班 <el-input v-model="rule.config.end" style="width: 90px" placeholder="19:00" /></label>
+            </template>
+            <template v-if="rule.rule_type === 'flex_time'">
+              <label>迟到宽限至 <el-input v-model="rule.config.late_grace_until" style="width: 90px" placeholder="10:30" /></label>
+              <label>在岗分钟 <el-input v-model.number="rule.config.required_minutes" type="number" style="width: 90px" /></label>
+            </template>
+            <label v-if="rule.rule_type !== 'hours_only' && rule.rule_type !== 'exempt'">
+              <el-checkbox v-model="rule.use_late_buffer">迟到月度缓冲</el-checkbox>
+            </label>
+            <template v-if="rule.use_late_buffer && rule.rule_type !== 'hours_only' && rule.rule_type !== 'exempt'">
+              <label>次数 <el-input v-model.number="rule.config.late_buffer!.max_count" type="number" style="width: 70px" /></label>
+              <label>分钟 <el-input v-model.number="rule.config.late_buffer!.max_minutes" type="number" style="width: 70px" /></label>
+            </template>
+            <label v-if="rule.rule_type === 'flex_time'">
+              <el-checkbox v-model="rule.use_leader_buffer">主管迟到月度缓冲</el-checkbox>
+            </label>
+            <template v-if="rule.use_leader_buffer && rule.rule_type === 'flex_time'">
+              <label>次数 <el-input v-model.number="rule.config.leader_late_buffer!.max_count" type="number" style="width: 70px" /></label>
+              <label>分钟 <el-input v-model.number="rule.config.leader_late_buffer!.max_minutes" type="number" style="width: 70px" /></label>
+            </template>
+          </div>
+          <div class="rule-bindings">
+            <div v-for="(binding, bi) in rule.departments" :key="bi" class="binding-row">
+              <el-select
+                v-model="binding.department_id"
+                filterable
+                placeholder="选择部门"
+                style="width: 220px"
+              >
+                <el-option
+                  v-for="dept in ruleDepartments"
+                  :key="dept.id"
+                  :label="dept.name"
+                  :value="dept.id"
+                />
+              </el-select>
+              <el-checkbox v-model="binding.leader_exempt">主管免打卡</el-checkbox>
+              <el-button link type="danger" @click="rule.departments.splice(bi, 1)">移除</el-button>
+            </div>
+            <el-button size="small" @click="rule.departments.push({ department_id: '', leader_exempt: false })">
+              + 绑定部门
+            </el-button>
+          </div>
+        </div>
+        <el-alert v-if="rulesError" type="error" :closable="false" :title="rulesError" />
+        <div class="rules-footer">
+          <el-button @click="addRule">+ 新增规则</el-button>
+          <el-button type="primary" :loading="rulesSaving" @click="submitRules">保存规则</el-button>
+        </div>
+      </template>
     </el-drawer>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ArrowRight, Download, Refresh, Search } from '@element-plus/icons-vue'
+import { ArrowRight, Download, Refresh, Search, Setting } from '@element-plus/icons-vue'
 import {
   fetchAttendanceManagementDashboard,
+  fetchAttendanceRules,
+  saveAttendanceRules,
   triggerAttendanceSync,
   type AttendanceAbnormalEmployee,
   type AttendanceDepartmentAttendanceStat,
   type AttendanceDepartmentStat,
+  type AttendanceDepartmentRuleItem,
   type AttendanceDrilldownMetric,
   type AttendanceDrilldownRow,
   type AttendanceManagementDashboard,
+  type AttendanceManagementRecord,
   type AttendanceRankingItem,
+  type AttendanceRuleDepartmentOption,
+  type AttendanceRuleType,
 } from '@/api/attendance'
 
 const loading = ref(false)
@@ -441,6 +556,10 @@ const summary = computed(
       absent_count: 0,
       missing_punch_count: 0,
       total_work_hours: 0,
+      leave_count: 0,
+      rest_day_count: 0,
+      personal_leave_count: 0,
+      annual_leave_count: 0,
     },
 )
 const departmentHours = computed<AttendanceDepartmentStat[]>(
@@ -458,7 +577,9 @@ const abnormalEmployees = computed<AttendanceAbnormalEmployee[]>(
 const ranking = computed<AttendanceRankingItem[]>(
   () => dashboard.value?.work_hours_ranking ?? [],
 )
-const records = computed(() => dashboard.value?.records ?? [])
+const records = computed<AttendanceManagementRecord[]>(
+  () => dashboard.value?.records ?? [],
+)
 
 const DRILLDOWN_LABELS: Record<AttendanceDrilldownMetric, string> = {
   attendance_rate: '出勤率',
@@ -469,6 +590,7 @@ const DRILLDOWN_LABELS: Record<AttendanceDrilldownMetric, string> = {
   early_leave_count: '早退',
   absent_count: '旷工',
   missing_punch_count: '缺卡',
+  leave_count: '当日休假',
 }
 
 const drilldownVisible = ref(false)
@@ -483,8 +605,15 @@ const drilldownBaseRows = computed<AttendanceDrilldownRow[]>(() => {
   if (!drilldownMetric.value) return []
   return dashboard.value?.drilldowns?.[drilldownMetric.value] ?? []
 })
-const drilldownTitle = computed(
-  () => `${drilldownMetricLabel.value}名单 · ${selectedDate.value}`,
+const isLeaveDrilldown = computed(() => drilldownMetric.value === 'leave_count')
+const drilldownTitle = computed(() => {
+  if (isLeaveDrilldown.value) {
+    return `当日休假 ${summary.value.leave_count} 人 · ${selectedDate.value}`
+  }
+  return `${drilldownMetricLabel.value}名单 · ${selectedDate.value}`
+})
+const drilldownEmptyText = computed(() =>
+  isLeaveDrilldown.value ? '暂无当日休假记录' : '暂无相关记录',
 )
 const drilldownDepartments = computed(() =>
   Array.from(new Set(drilldownBaseRows.value.map((row) => row.department_name))),
@@ -511,17 +640,28 @@ function escapeCsvCell(value: string) {
 }
 
 function exportDrilldown() {
-  const header = ['姓名', '部门', '岗位', '班次时间', '上班打卡时间', '下班打卡时间', '异常说明']
+  const header = isLeaveDrilldown.value
+    ? ['姓名', '部门', '岗位', '休假类型', '休假时间']
+    : ['姓名', '部门', '岗位', '班次时间', '上班打卡时间', '下班打卡时间', '异常说明']
   const lines = drilldownRows.value.map((row) =>
-    [
-      row.employee_name,
-      row.department_name,
-      row.position || '',
-      row.shift_time || '未排班',
-      formatTime(row.check_in_time),
-      formatTime(row.check_out_time),
-      row.anomaly_detail,
-    ]
+    (isLeaveDrilldown.value
+      ? [
+          row.employee_name,
+          row.department_name,
+          row.position || '',
+          row.leave_type || '',
+          row.leave_time || '全天',
+        ]
+      : [
+          row.employee_name,
+          row.department_name,
+          row.position || '',
+          row.shift_time || '—',
+          formatTime(row.check_in_time),
+          formatTime(row.check_out_time),
+          row.anomaly_detail,
+        ]
+    )
       .map((cell) => escapeCsvCell(String(cell)))
       .join(','),
   )
@@ -577,11 +717,147 @@ function barWidth(value: number, max: number) {
   return Math.max(2, Math.round((value / max) * 100))
 }
 
+function shiftDisplay(row: AttendanceManagementRecord) {
+  if (row.status === '未排班') return '未排班'
+  if (row.status === '休息') return '休息'
+  return row.shift_time || '—'
+}
+
+function shiftIsMuted(row: AttendanceManagementRecord) {
+  return (
+    row.status === '未排班' ||
+    row.status === '休息' ||
+    !row.shift_time
+  )
+}
+
+function rawResultDisplay(row: AttendanceManagementRecord) {
+  if (row.status === '未排班' || row.status === '休息') return '—'
+  return `${row.check_in_result || '-'} / ${row.check_out_result || '-'}`
+}
+
 function statusTagType(status: string) {
   if (status === '正常') return 'success'
-  if (status === '休息') return 'info'
-  if (status === '旷工') return 'danger'
+  if (status === '未排班' || status === '休息' || status === '请假/免打卡' || status === '免打卡') {
+    return 'info'
+  }
+  if (status === '旷工' || status === '缺卡') return 'danger'
   return 'warning'
+}
+
+// ---------------------------------------------------------------------------
+// 部门考勤规则配置
+// ---------------------------------------------------------------------------
+const RULE_TYPE_OPTIONS: { value: AttendanceRuleType; label: string }[] = [
+  { value: 'flex_time', label: '弹性班（宽限+顺延）' },
+  { value: 'fixed_time', label: '固定班' },
+  { value: 'monthly_buffer', label: '月度迟到缓冲' },
+  { value: 'hours_only', label: '仅统计工时' },
+  { value: 'exempt', label: '免打卡' },
+]
+
+interface RuleDraft extends AttendanceDepartmentRuleItem {
+  use_late_buffer: boolean
+  use_leader_buffer: boolean
+}
+
+const rulesVisible = ref(false)
+const rulesLoading = ref(false)
+const rulesSaving = ref(false)
+const rulesError = ref('')
+const ruleDraft = ref<RuleDraft[]>([])
+const ruleDepartments = ref<AttendanceRuleDepartmentOption[]>([])
+
+function toRuleDraft(rule: AttendanceDepartmentRuleItem): RuleDraft {
+  const config = { ...(rule.config || {}) }
+  const lateBuffer = config.late_buffer ?? { max_count: 5, max_minutes: 30 }
+  const leaderBuffer = config.leader_late_buffer ?? { max_count: 5, max_minutes: 30 }
+  return {
+    ...rule,
+    config: { ...config, late_buffer: { ...lateBuffer }, leader_late_buffer: { ...leaderBuffer } },
+    departments: (rule.departments || []).map((d) => ({ ...d })),
+    use_late_buffer: Boolean(config.late_buffer),
+    use_leader_buffer: Boolean(config.leader_late_buffer),
+  }
+}
+
+function toRulePayload(rule: RuleDraft): AttendanceDepartmentRuleItem {
+  const config: Record<string, unknown> = {}
+  if (rule.rule_type === 'flex_time' || rule.rule_type === 'fixed_time') {
+    config.start = rule.config.start
+    config.end = rule.config.end
+  }
+  if (rule.rule_type === 'flex_time') {
+    config.late_grace_until = rule.config.late_grace_until
+    config.required_minutes = Number(rule.config.required_minutes ?? 540)
+  }
+  if (rule.use_late_buffer && rule.rule_type !== 'hours_only' && rule.rule_type !== 'exempt') {
+    config.late_buffer = rule.config.late_buffer
+  }
+  if (rule.use_leader_buffer && rule.rule_type === 'flex_time') {
+    config.leader_late_buffer = rule.config.leader_late_buffer
+  }
+  return {
+    rule_key: rule.rule_key,
+    rule_name: rule.rule_name,
+    rule_type: rule.rule_type,
+    config,
+    enabled: rule.enabled,
+    sort_order: rule.sort_order,
+    departments: (rule.departments || [])
+      .filter((d) => d.department_id)
+      .map((d) => ({ department_id: d.department_id, leader_exempt: d.leader_exempt })),
+  }
+}
+
+async function openRules() {
+  rulesVisible.value = true
+  rulesError.value = ''
+  rulesLoading.value = true
+  try {
+    const data = await fetchAttendanceRules()
+    ruleDepartments.value = data.departments || []
+    ruleDraft.value = (data.rules || []).map(toRuleDraft)
+  } catch (err) {
+    rulesError.value = err instanceof Error ? err.message : '加载考勤规则失败'
+  } finally {
+    rulesLoading.value = false
+  }
+}
+
+function addRule() {
+  const nextOrder = ruleDraft.value.reduce((max, r) => Math.max(max, r.sort_order || 0), 0) + 1
+  ruleDraft.value.push(
+    toRuleDraft({
+      rule_key: `custom_${Date.now()}`,
+      rule_name: '新规则',
+      rule_type: 'fixed_time',
+      config: { start: '09:00', end: '18:00' },
+      enabled: true,
+      sort_order: nextOrder,
+      departments: [],
+    }),
+  )
+}
+
+async function submitRules() {
+  rulesSaving.value = true
+  rulesError.value = ''
+  try {
+    const data = await saveAttendanceRules({ rules: ruleDraft.value.map(toRulePayload) })
+    ruleDepartments.value = data.departments || []
+    ruleDraft.value = (data.rules || []).map(toRuleDraft)
+  } catch (err) {
+    rulesError.value = err instanceof Error ? err.message : '保存考勤规则失败'
+  } finally {
+    rulesSaving.value = false
+  }
+}
+
+function statusTagClass(status: string) {
+  if (status === '待打卡') return 'status-pending'
+  if (status === '迟到' || status === '早退') return 'status-late'
+  return ''
 }
 
 async function loadDashboard() {
@@ -678,6 +954,16 @@ onMounted(loadDashboard)
 .rate-ok { color: #2f7d5f; font-family: "IBM Plex Mono", "Cascadia Mono", monospace; }
 .rate-warn { color: #b8741f; font-family: "IBM Plex Mono", "Cascadia Mono", monospace; }
 .rate-danger { color: #c0392b; font-family: "IBM Plex Mono", "Cascadia Mono", monospace; font-weight: 600; }
+.status-tag.status-pending {
+  --el-tag-bg-color: #fff0e0;
+  --el-tag-border-color: #f0b27a;
+  --el-tag-text-color: #d35400;
+}
+.status-tag.status-late {
+  --el-tag-bg-color: #fff8e1;
+  --el-tag-border-color: #e6c36a;
+  --el-tag-text-color: #a36a00;
+}
 .chart-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -735,6 +1021,19 @@ onMounted(loadDashboard)
   font-size: 13px;
 }
 .empty-tip { margin-top: 14px; font-size: 13px; }
+.rules-loading { padding: 24px 0; color: var(--muted); }
+.rule-card {
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid #e3e6dc;
+  border-radius: 10px;
+  background: #fafbf7;
+}
+.rule-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.rule-config { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 10px; font-size: 13px; }
+.rule-bindings { display: grid; gap: 8px; margin-top: 10px; }
+.binding-row { display: flex; align-items: center; gap: 10px; }
+.rules-footer { display: flex; justify-content: space-between; margin-top: 16px; }
 @media (max-width: 1200px) {
   .chart-grid { grid-template-columns: 1fr; }
   .insight-grid { grid-template-columns: 1fr; }

@@ -44,7 +44,7 @@ from ..domain.models import (
     Score,
     SelfReview,
 )
-from . import config_service, evidence_service, scoring
+from . import attendance_evidence, config_service, evidence_service, scoring
 from .metric_context import InvalidState
 from .metric_context import build_metric_context as _build_metric_context
 from .metric_context import load_snapshot as _load_snapshot
@@ -569,7 +569,9 @@ def build_draft_payload(db: Session, *, record_id: str) -> dict[str, Any]:
         "metrics": metrics_payload,
         "evidence": _to_agent_evidence(scoring_ev),
         # 决策②：考勤独立字段，模型无法把它当结论支撑
-        "attendance_anomalies": evidence_service.build_attendance_view(reference_ev),
+        "attendance_anomalies": attendance_evidence.effective_attendance_view(
+            db, rec.employee_id, task.period
+        ),
         "rubric": snapshot.rubric_json,
     }
 

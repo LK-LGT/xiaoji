@@ -103,6 +103,11 @@ def collect_candidates(db: Session, work_date: date) -> list[NoticeCandidate]:
     """
     # 局部导入：period_notice 依赖本模块的 format_shift_time，顶层导入会成环。
     from .attendance_period_notice import no_shift_department_ids
+    from .attendance_rule_config import (
+        load_month_judgments,
+        load_rule_book,
+        resolve_employee_rule,
+    )
 
     no_shift_ids = no_shift_department_ids(db)
     rows = db.execute(
@@ -114,9 +119,71 @@ def collect_candidates(db: Session, work_date: date) -> list[NoticeCandidate]:
         )
     ).all()
 
+    book = load_rule_book(db)
+    rule_by_employee = {}
+    employee_by_id: dict[str, Employee] = {}
+    for _record, employee in rows:
+        employee_by_id.setdefault(employee.id, employee)
+        if employee.id in rule_by_employee:
+            continue
+        rule = resolve_employee_rule(employee, employee.department_id, book)
+        if not rule.is_legacy:
+            rule_by_employee[employee.id] = rule
+    configured_employees = [
+        employee_by_id[eid] for eid in rule_by_employee if eid in employee_by_id
+    ]
+    engine_days = (
+        load_month_judgments(
+            db,
+            configured_employees,
+            book,
+            work_date.year,
+            work_date.month,
+            today=date.today(),
+        )
+        if configured_employees
+        else {}
+    )
+
     grouped: dict[str, tuple[Employee, list[NoticeEntry]]] = {}
+    seen_configured: set[str] = set()
     for record, employee in rows:
         if no_shift_ids and str(employee.department_id or "") in no_shift_ids:
+            continue
+        if employee.id in rule_by_employee:
+            if employee.id in seen_configured:
+                continue
+            day_judgment = engine_days.get(employee.id, {}).get(work_date)
+            if day_judgment is None:
+                continue
+            types = tuple(
+                value for value in _TYPE_ORDER if value in day_judgment.anomaly_types
+            )
+            if not types:
+                continue
+            # 把日级异常映射到当天首个非加班班段
+            day_rows = [
+                row
+                for row, emp in rows
+                if emp.id == employee.id and not row.task_shift_type
+            ]
+            if not day_rows:
+                day_rows = [r for r, emp in rows if emp.id == employee.id]
+            first = sorted(
+                day_rows, key=lambda item: (item.task_shift_type, item.shift_seq)
+            )[0]
+            seen_configured.add(employee.id)
+            grouped[employee.id] = (
+                employee,
+                [
+                    NoticeEntry(
+                        shift_seq=first.shift_seq,
+                        task_shift_type=first.task_shift_type,
+                        shift_label=_shift_label(first),
+                        types=types,
+                    )
+                ],
+            )
             continue
         present = set(record.anomaly_types or [])
         types = tuple(value for value in _TYPE_ORDER if value in present)

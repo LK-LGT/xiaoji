@@ -77,18 +77,66 @@ def _annotate(anom: AnomalyInput) -> tuple[str, str | None]:
     return f"{t.value} {anom.count} 次", None
 
 
+def annotate_attendance_summary(
+    anomaly_type: str,
+    count: int,
+    *,
+    approved: bool | None = None,
+    detail: str | None = None,
+    manual: bool = False,
+) -> tuple[str, str | None]:
+    """按异常类型生成摘要文本与补充说明（不依赖 ORM 对象）。"""
+    try:
+        typed = AttendanceAnomalyType(anomaly_type)
+    except ValueError:
+        summary = f"{anomaly_type} {count} 次"
+        note = None
+    else:
+        summary, note = _annotate(
+            AnomalyInput(
+                employee_id="",
+                period="",
+                anomaly_type=typed,
+                count=count,
+                approved=approved,
+            )
+        )
+    if manual:
+        summary = f"{summary}（手工补录）"
+    if detail:
+        summary = f"{summary}：{detail}"
+    return summary, note
+
+
 def record_attendance_anomalies(
-    db: Session, anomalies: list[AnomalyInput], *, record_id: str | None = None
+    db: Session,
+    anomalies: list[AnomalyInput],
+    *,
+    record_id: str | None = None,
+    manual: bool = False,
 ) -> list[Evidence]:
-    """写入考勤异常证据。全部标记 reference_only。"""
+    """写入考勤异常证据。全部标记 reference_only。
+
+    ``manual=True`` 为人工补录（source_ref 追加 ``|manual``），
+    生效视图会将其与现算结果合并而非覆盖。
+    """
     out: list[Evidence] = []
     for anom in anomalies:
-        summary, note = _annotate(anom)
-        if anom.detail:
-            summary = f"{summary}：{anom.detail}"
+        summary, note = annotate_attendance_summary(
+            anom.anomaly_type.value,
+            anom.count,
+            approved=anom.approved,
+            detail=anom.detail,
+            manual=manual,
+        )
         if note:
             summary = f"{summary}（{note}）"
 
+        source_ref = (
+            f"{anom.employee_id}|{anom.period}|attendance|{anom.anomaly_type.value}"
+        )
+        if manual:
+            source_ref += "|manual"
         ev = Evidence(
             employee_id=anom.employee_id,
             record_id=record_id,
@@ -98,9 +146,7 @@ def record_attendance_anomalies(
             source=EvidenceSource.ATTENDANCE.value,
             # source_ref 承载「周期 + 考勤来源 + 异常类型」的定位键，
             # 便于按 (员工, 周期, 类型) 幂等重建，避免跨员工误删。
-            source_ref=(
-                f"{anom.employee_id}|{anom.period}|attendance|{anom.anomaly_type.value}"
-            ),
+            source_ref=source_ref,
             as_of=anom.as_of,
             # 决策②：六类全部只作参考，不自动扣分
             usage=EvidenceUsage.REFERENCE_ONLY.value,

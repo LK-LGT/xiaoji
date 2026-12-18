@@ -370,10 +370,31 @@ def load_evidence(
     if usage is not None:
         stmt = stmt.where(models.Evidence.usage == usage)
     rows = db.scalars(stmt.order_by(models.Evidence.id).limit(201)).all()
+    from . import attendance_evidence
+    from .attendance_evidence import is_manual_attendance_evidence
+
+    configured = False
+    if usage in (None, EvidenceUsage.REFERENCE_ONLY.value):
+        emp = db.get(models.Employee, employee_id)
+        if emp is not None:
+            from .attendance_rule_config import load_rule_book, resolve_employee_rule
+
+            if not resolve_employee_rule(
+                emp, emp.department_id, load_rule_book(db)
+            ).is_legacy:
+                configured = True
+
     out = []
     for row in rows[:200]:
         # P1-5 数据源白名单：不可读的源直接不返回（默认不信任）。
         if not data_source_service.is_readable(db, row.source, role_set):
+            continue
+        if (
+            configured
+            and row.source == EvidenceSource.ATTENDANCE.value
+            and not is_manual_attendance_evidence(row)
+        ):
+            # 配置规则员工的考勤异常由现算视图统一给出
             continue
         item = {"id": row.id, "kind": row.kind, "summary": row.summary, "impact": row.impact,
                 "usage": row.usage, "source": row.source,
@@ -383,6 +404,32 @@ def load_evidence(
         # P1-5：按源策略脱敏声明字段
         item = data_source_service.apply_redaction(db, row.source, item)
         out.append(item)
+
+    if configured and data_source_service.is_readable(
+        db, EvidenceSource.ATTENDANCE.value, role_set
+    ):
+        for entry in attendance_evidence.effective_attendance_view(
+            db, employee_id, task.period
+        ):
+            item = {
+                "id": entry.get("evidence_id")
+                or f"attendance:{employee_id}:{task.period}:{entry['type']}",
+                "kind": EvidenceSource.ATTENDANCE.value,
+                "summary": entry["summary"],
+                "impact": None,
+                "usage": EvidenceUsage.REFERENCE_ONLY.value,
+                "source": EvidenceSource.ATTENDANCE.value,
+                "as_of": entry.get("as_of"),
+                "disclaimer": evidence_service.ATTENDANCE_DISCLAIMER,
+                "type": entry["type"],
+                "count": entry["count"],
+                "approved": entry.get("approved"),
+            }
+            out.append(
+                data_source_service.apply_redaction(
+                    db, EvidenceSource.ATTENDANCE.value, item
+                )
+            )
     return privacy.redact_obj({"evidence": out, "truncated": len(rows) > 200})
 
 

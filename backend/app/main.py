@@ -35,7 +35,13 @@ from .domain.models import (
     Score,
     WeightSet,
 )
-from .services import access_control, evidence_service, qa_service, review_service
+from .services import (
+    access_control,
+    attendance_evidence,
+    evidence_service,
+    qa_service,
+    review_service,
+)
 from .services.access_control import PermissionAction, build_access_context
 from .services.review_service import InvalidState, NotFound
 
@@ -1047,7 +1053,9 @@ def get_record(
                 for e in scoring_ev
             ],
             # 决策②：参考类证据（考勤）单独返回，带免责标注
-            "reference_only": evidence_service.build_attendance_view(reference_ev),
+            "reference_only": attendance_evidence.effective_attendance_view(
+                db, rec.employee_id, period
+            ),
         },
     }
 
@@ -1487,7 +1495,8 @@ def add_anomaly(
 
     evs = evidence_service.record_attendance_anomalies(
         db,
-        [
+        manual=True,
+        anomalies=[
             evidence_service.AnomalyInput(
                 employee_id=req.employee_id,
                 period=req.period,

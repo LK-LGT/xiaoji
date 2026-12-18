@@ -28,7 +28,7 @@ from ...domain.models import (
     RatingDraft,
     Score,
 )
-from ...services import evidence_service
+from ...services import attendance_evidence, evidence_service
 from ...services.access_control import (
     AccessContext,
     PermissionAction,
@@ -356,7 +356,9 @@ def get_assessment_record(
                     for e in scoring_ev
                 ],
                 # 决策②：参考类证据（考勤）单独返回，带免责标注
-                "reference_only": evidence_service.build_attendance_view(reference_ev),
+                "reference_only": attendance_evidence.effective_attendance_view(
+                    db, record.employee_id, period
+                ),
             },
             "created_at": record.created_at.isoformat(),
             "updated_at": record.updated_at.isoformat(),

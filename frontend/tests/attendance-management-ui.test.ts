@@ -86,10 +86,10 @@ test('考勤明细列表新增「班次」列：显示 HH:MM-HH:MM，无排班�
 })
 
 test('统计指标卡片全部可点击下钻，弹窗展示名单、搜索、部门筛选与导出', () => {
-  // 8 张卡片均绑定 openDrilldown
+  // 9 张卡片均绑定 openDrilldown
   const metricBlock = view.slice(view.indexOf('<!-- 指标卡片 -->'), view.indexOf('<!-- 各部门出勤率'))
   const clicks = metricBlock.match(/@click="openDrilldown\('/g) ?? []
-  assert.equal(clicks.length, 8, '8 张指标卡片应全部可点击')
+  assert.equal(clicks.length, 9, '9 张指标卡片应全部可点击')
   for (const key of [
     'attendance_rate',
     'absence_rate',
@@ -99,6 +99,7 @@ test('统计指标卡片全部可点击下钻，弹窗展示名单、搜索、�
     'early_leave_count',
     'absent_count',
     'missing_punch_count',
+    'leave_count',
   ]) {
     assert.match(metricBlock, new RegExp(`openDrilldown\\('${key}'\\)`))
   }
@@ -119,4 +120,81 @@ test('统计指标卡片全部可点击下钻，弹窗展示名单、搜索、�
   // 类型定义
   assert.match(api, /drilldowns:/)
   assert.match(api, /AttendanceDrilldownRow/)
+})
+
+test('考勤状态按排班互斥展示：9 种状态配色与班次/原始结果文案', () => {
+  for (const status of [
+    '未排班',
+    '休息',
+    '待打卡',
+    '正常',
+    '迟到',
+    '早退',
+    '缺卡',
+    '旷工',
+    '请假/免打卡',
+  ]) {
+    assert.match(view, new RegExp(status.replace('/', '\\/')))
+  }
+  assert.match(view, /statusTagType/)
+  assert.match(view, /statusTagClass/)
+  assert.match(view, /\.status-tag\.status-pending/)
+  assert.match(view, /\.status-tag\.status-late/)
+  assert.match(view, /--el-tag-bg-color/)
+  assert.match(view, /function shiftDisplay/)
+  assert.match(view, /function shiftIsMuted/)
+  assert.match(view, /function rawResultDisplay/)
+  assert.match(view, /row\.status === '未排班' \|\| row\.status === '休息'\) return '—'/)
+  assert.match(view, /return row\.shift_time \|\| '—'/)
+})
+
+
+test('顶部新增「当日休假」卡片：三类名单下钻、人数联动与空态', () => {
+  const metricBlock = view.slice(view.indexOf('<!-- 指标卡片 -->'), view.indexOf('<!-- 各部门出勤率'))
+  assert.match(metricBlock, /当日休假/)
+  assert.match(metricBlock, /openDrilldown\('leave_count'\)/)
+  assert.match(metricBlock, /summary\.leave_count/)
+  assert.match(metricBlock, /summary\.rest_day_count/)
+  assert.match(metricBlock, /summary\.personal_leave_count/)
+  assert.match(metricBlock, /summary\.annual_leave_count/)
+
+  // 抽屉标题/汇总展示「当日休假 X 人」及三类分布
+  assert.match(view, /当日休假.*人/)
+  assert.match(view, /休息日/)
+  assert.match(view, /事假/)
+  assert.match(view, /年假/)
+  assert.match(view, /isLeaveDrilldown/)
+
+  // 休假名单字段与空态
+  assert.match(view, /label="休假类型"/)
+  assert.match(view, /label="休假时间"/)
+  assert.match(view, /row\.leave_type/)
+  assert.match(view, /row\.leave_time/)
+  assert.match(view, /暂无当日休假记录/)
+
+  // CSV 导出包含休假类型与休假时间
+  assert.match(view, /'姓名', '部门', '岗位', '休假类型', '休假时间'/)
+
+  // API 类型定义
+  assert.match(api, /leave_count: number/)
+  assert.match(api, /rest_day_count: number/)
+  assert.match(api, /personal_leave_count: number/)
+  assert.match(api, /annual_leave_count: number/)
+  assert.match(api, /\| 'leave_count'/)
+  assert.match(api, /leave_type\?: string/)
+  assert.match(api, /leave_time\?: string/)
+})
+
+test('看板提供部门考勤规则配置入口并对接规则接口', () => {
+  assert.match(api, /export async function fetchAttendanceRules/)
+  assert.match(api, /export async function saveAttendanceRules/)
+  assert.match(api, /'\/attendance\/rules'/)
+  assert.match(view, /考勤规则/)
+  assert.match(view, /openRules/)
+  assert.match(view, /submitRules/)
+  assert.match(view, /leader_exempt/)
+  assert.match(view, /late_buffer/)
+  assert.match(view, /flex_time/)
+  assert.match(view, /monthly_buffer/)
+  assert.match(view, /hours_only/)
 })

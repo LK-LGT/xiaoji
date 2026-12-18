@@ -27,6 +27,8 @@ from backend.app.domain.models import (
     HrDepartmentConfig,
     SystemAdmin,
 )
+from backend.app.domain.shift_models import EmployeeShiftDay
+from backend.app.domain.workday_models import WorkdayRule
 from backend.app.main import app
 from backend.app.routes.auth import ROLE_UI_PERMISSIONS
 from backend.app.services.access_control import (
@@ -39,11 +41,58 @@ DASHBOARD_URL = "/v1/attendance/management/dashboard"
 UI_PERMISSION = "system:attendance-management:view"
 
 
-def _epoch(hour: int, minute: int = 0) -> int:
-    """本地时区某天 HH:MM 的 epoch 秒（与飞书打卡时间同单位）。"""
+def _epoch_on(day: date, hour: int, minute: int = 0) -> int:
+    """本地时区指定日期 HH:MM 的 epoch 秒（与飞书打卡时间同单位）。"""
     local_tz = datetime.now().astimezone().tzinfo
     return int(
-        datetime(DAY.year, DAY.month, DAY.day, hour, minute, tzinfo=local_tz).timestamp()
+        datetime(day.year, day.month, day.day, hour, minute, tzinfo=local_tz).timestamp()
+    )
+
+
+def _epoch(hour: int, minute: int = 0) -> int:
+    return _epoch_on(DAY, hour, minute)
+
+
+def _shift_day(emp_id: str, day: date = DAY, *, work: bool = True) -> EmployeeShiftDay:
+    return EmployeeShiftDay(
+        employee_id=emp_id,
+        work_date=day,
+        shift_id="S1" if work else "0",
+        is_workday=work,
+    )
+
+
+def _active_employee(emp_id: str, name: str, dept_id: str | None = "D_BIZ") -> Employee:
+    emp = Employee(id=emp_id, name=name, department_id=dept_id)
+    emp.employment_status = "active"
+    emp.account_status = "enabled"
+    return emp
+
+
+def _attendance_record(
+    emp_id: str,
+    day: date,
+    *,
+    in_result: str | None = "Todo",
+    out_result: str | None = "Todo",
+    check_in: int | None = None,
+    check_out: int | None = None,
+    shift_in: int | None = None,
+    shift_out: int | None = None,
+    anomalies: list[str] | None = None,
+) -> AttendanceRecord:
+    return AttendanceRecord(
+        employee_id=emp_id,
+        work_date=day,
+        shift_seq=0,
+        task_shift_type=0,
+        check_in_result=in_result,
+        check_out_result=out_result,
+        check_in_time=check_in,
+        check_out_time=check_out,
+        check_in_shift_time=shift_in,
+        check_out_shift_time=shift_out,
+        anomaly_types=anomalies or [],
     )
 
 
@@ -106,6 +155,17 @@ def org(db):
         )
     db.add(HrDepartmentConfig(department_id="D_HR", active=True))
     db.add(SystemAdmin(employee_id="E_ADMIN", active=True))
+    for emp_id in (
+        "E_HR",
+        "E_ADMIN",
+        "E_LEADER",
+        "E_EMP1",
+        "E_EMP2",
+        "E_SOLO",
+        "E_OTHER",
+    ):
+        db.add(_shift_day(emp_id))
+    db.add(_shift_day("E_REST", work=False))
     db.flush()
 
     def record(
@@ -267,16 +327,16 @@ def _dashboard(client, **params):
     return resp.json()["data"]
 
 
-def test_summary_metrics_follow_existing_attendance_logic(client):
+def test_summary_metrics_follow_schedule_based_status(client):
     data = _dashboard(client)
     summary = data["summary"]
-    # 应出勤 = 当日有非休息记录的在职员工（排除休息 / 离职）
+    # 应出勤 = 当日有正式排班且非请假免打卡的在职员工（未排班/休息/离职不计）
     assert summary["expected_count"] == 7
     assert summary["actual_count"] == 6
     assert summary["late_count"] == 1
     assert summary["early_leave_count"] == 1
-    assert summary["missing_punch_count"] == 2
-    # 旷工 = 应出勤但当天上下班均无实际打卡时间
+    assert summary["missing_punch_count"] == 1
+    # 旷工 = 有排班但当天上下班均无实际打卡时间
     assert summary["absent_count"] == 1
     assert summary["attendance_rate"] == pytest.approx(6 / 7, abs=1e-4)
 
@@ -416,32 +476,14 @@ def test_department_filter_limits_rates_and_abnormal_employees(client):
 
 
 # ---------------------------------------------------------------------------
-# 当日未结算（Todo）不计旷工（2026-12-17 修复：休息员工当日被误判旷工）
+# 按排班状态的互斥判定（2026-12-18 重做）
 # ---------------------------------------------------------------------------
 
 
-def test_todo_pending_records_are_not_counted_as_absent(client, org):
-    """飞书当日未结算记录（Todo/Todo，含休息员工）不能判旷工/计入应出勤。"""
-    from datetime import date as _date
-
-    pending_emp = Employee(id="E_TODO", name="待结算员工", department_id="D_BIZ")
-    pending_emp.employment_status = "active"
-    pending_emp.account_status = "enabled"
-    org.add(pending_emp)
+def test_unscheduled_employee_shows_unassigned_and_not_counted(client, org):
+    org.add(_active_employee("E_UNSCHED", "未排班员工"))
     org.flush()
-    org.add(
-        AttendanceRecord(
-            employee_id="E_TODO",
-            work_date=DAY,
-            shift_seq=0,
-            task_shift_type=0,
-            check_in_result="Todo",
-            check_out_result="Todo",
-            check_in_time=None,
-            check_out_time=None,
-            anomaly_types=[],
-        )
-    )
+    org.add(_attendance_record("E_UNSCHED", DAY))
     org.flush()
 
     data = _dashboard(client)
@@ -449,44 +491,192 @@ def test_todo_pending_records_are_not_counted_as_absent(client, org):
     assert summary["expected_count"] == 7
     assert summary["actual_count"] == 6
     assert summary["absent_count"] == 1
-    assert all(row["employee_id"] != "E_TODO" for row in data["abnormal_employees"])
+    assert summary["missing_punch_count"] == 1
+    assert all(
+        row["employee_id"] != "E_UNSCHED" for row in data["abnormal_employees"]
+    )
     detail = {row["employee_id"]: row for row in data["records"]}
-    assert detail["E_TODO"]["status"] == "待打卡"
+    assert detail["E_UNSCHED"]["status"] == "未排班"
+    assert detail["E_UNSCHED"]["shift_time"] is None
     biz = {row["department_name"]: row for row in data["department_attendance_stats"]}
     assert biz["业务部"]["expected_count"] == 4
     assert biz["业务部"]["absent_count"] == 0
-    ranking = data["work_hours_ranking"]
-    assert all(row["employee_id"] != "E_TODO" for row in ranking)
+    all_expected = {
+        row["employee_id"] for row in data["drilldowns"]["expected_count"]
+    }
+    assert "E_UNSCHED" not in all_expected
 
 
-def test_lack_todo_without_punch_is_pending_not_absent(client, org):
-    """当日 Lack/Todo 且无打卡（排班休息当日也可能是这种结果）不算旷工。"""
-    emp = Employee(id="E_TODO2", name="休息待结算", department_id="D_BIZ")
-    emp.employment_status = "active"
-    emp.account_status = "enabled"
-    org.add(emp)
+def test_explicit_rest_schedule_excluded_from_expected(client, org):
+    org.add(_active_employee("E_REST2", "公休员工"))
     org.flush()
     org.add(
-        AttendanceRecord(
-            employee_id="E_TODO2",
+        EmployeeShiftDay(
+            employee_id="E_REST2",
             work_date=DAY,
-            shift_seq=0,
-            task_shift_type=0,
-            check_in_result="Lack",
-            check_out_result="Todo",
-            check_in_time=None,
-            check_out_time=None,
-            anomaly_types=["missing_punch"],
+            shift_id="0",
+            is_workday=True,
+        )
+    )
+    org.add(
+        _attendance_record(
+            "E_REST2", DAY, in_result="NoNeedCheck", out_result="NoNeedCheck"
         )
     )
     org.flush()
 
     data = _dashboard(client)
     assert data["summary"]["expected_count"] == 7
-    assert data["summary"]["absent_count"] == 1
-    assert all(row["employee_id"] != "E_TODO2" for row in data["abnormal_employees"])
     detail = {row["employee_id"]: row for row in data["records"]}
-    assert detail["E_TODO2"]["status"] == "待打卡"
+    assert detail["E_REST2"]["status"] == "休息"
+
+
+def test_leave_on_formal_schedule_is_exempt_and_excluded(client, org):
+    org.add(_active_employee("E_LEAVE", "请假员工"))
+    org.flush()
+    org.add(_shift_day("E_LEAVE"))
+    org.add(
+        _attendance_record(
+            "E_LEAVE",
+            DAY,
+            in_result="NoNeedCheck",
+            out_result="NoNeedCheck",
+            shift_in=_epoch(9),
+            shift_out=_epoch(18),
+            anomalies=["leave"],
+        )
+    )
+    org.flush()
+
+    data = _dashboard(client)
+    summary = data["summary"]
+    assert summary["expected_count"] == 7
+    assert summary["absent_count"] == 1
+    assert summary["missing_punch_count"] == 1
+    all_abnormal = {row["employee_id"] for row in data["abnormal_employees"]}
+    assert "E_LEAVE" not in all_abnormal
+    all_expected = {
+        row["employee_id"] for row in data["drilldowns"]["expected_count"]
+    }
+    assert "E_LEAVE" not in all_expected
+    detail = {row["employee_id"]: row for row in data["records"]}
+    assert detail["E_LEAVE"]["status"] == "请假/免打卡"
+    assert detail["E_LEAVE"]["shift_time"] == "09:00-18:00"
+
+
+def test_today_incomplete_punch_is_pending_not_absent(org):
+    from backend.app.services.attendance_management import build_management_dashboard
+
+    today = date.today()
+    org.add(_active_employee("E_TODAY0", "今日未打卡"))
+    org.add(_active_employee("E_TODAY1", "今日只打上班卡"))
+    org.flush()
+    org.add(_shift_day("E_TODAY0", today))
+    org.add(_shift_day("E_TODAY1", today))
+    org.add(
+        _attendance_record(
+            "E_TODAY1",
+            today,
+            in_result="Normal",
+            out_result="Todo",
+            check_in=_epoch_on(today, 9),
+            shift_in=_epoch_on(today, 9),
+            shift_out=_epoch_on(today, 18),
+        )
+    )
+    org.flush()
+
+    data = build_management_dashboard(org, today)
+    summary = data["summary"]
+    assert summary["expected_count"] == 2
+    assert summary["actual_count"] == 1
+    assert summary["absent_count"] == 0
+    assert summary["missing_punch_count"] == 0
+    assert data["abnormal_employees"] == []
+    detail = {row["employee_id"]: row for row in data["records"]}
+    assert detail["E_TODAY0"]["status"] == "待打卡"
+    assert detail["E_TODAY0"]["id"] is None
+    assert detail["E_TODAY1"]["status"] == "待打卡"
+    pending = {
+        row["employee_id"] for row in data["drilldowns"]["expected_count"]
+    }
+    assert pending == {"E_TODAY0", "E_TODAY1"}
+
+
+def test_past_day_late_check_in_with_missing_checkout_is_late(client, org):
+    org.add(_active_employee("E_LATE_MISSING", "迟到缺下班卡"))
+    org.flush()
+    org.add(_shift_day("E_LATE_MISSING"))
+    org.add(
+        _attendance_record(
+            "E_LATE_MISSING",
+            DAY,
+            in_result="Late",
+            out_result="Lack",
+            check_in=_epoch(9, 20),
+            check_out=None,
+            shift_in=_epoch(9),
+            shift_out=_epoch(18),
+            anomalies=["late", "missing_punch"],
+        )
+    )
+    org.flush()
+
+    data = _dashboard(client)
+    summary = data["summary"]
+    assert summary["late_count"] == 2
+    assert summary["missing_punch_count"] == 1
+    detail = {row["employee_id"]: row for row in data["records"]}
+    assert detail["E_LATE_MISSING"]["status"] == "迟到"
+    abnormal = {row["employee_id"]: row for row in data["abnormal_employees"]}
+    assert abnormal["E_LATE_MISSING"]["status"] == "迟到"
+
+
+def test_past_day_early_leave_with_missing_checkin_is_early(client, org):
+    org.add(_active_employee("E_EARLY_MISSING", "早退缺上班卡"))
+    org.flush()
+    org.add(_shift_day("E_EARLY_MISSING"))
+    org.add(
+        _attendance_record(
+            "E_EARLY_MISSING",
+            DAY,
+            in_result="Lack",
+            out_result="Early",
+            check_in=None,
+            check_out=_epoch(16),
+            shift_in=_epoch(9),
+            shift_out=_epoch(18),
+            anomalies=["early_leave", "missing_punch"],
+        )
+    )
+    org.flush()
+
+    data = _dashboard(client)
+    assert data["summary"]["early_leave_count"] == 2
+    assert data["summary"]["missing_punch_count"] == 1
+    detail = {row["employee_id"]: row for row in data["records"]}
+    assert detail["E_EARLY_MISSING"]["status"] == "早退"
+
+
+def test_scheduled_employee_without_record_is_absent_with_synthetic_row(client, org):
+    org.add(_active_employee("E_NOREC", "有排班无记录"))
+    org.flush()
+    org.add(_shift_day("E_NOREC"))
+    org.flush()
+
+    data = _dashboard(client)
+    summary = data["summary"]
+    assert summary["expected_count"] == 8
+    assert summary["actual_count"] == 6
+    assert summary["absent_count"] == 2
+    detail = {row["employee_id"]: row for row in data["records"]}
+    assert detail["E_NOREC"]["status"] == "旷工"
+    assert detail["E_NOREC"]["id"] is None
+    assert detail["E_NOREC"]["shift_time"] is None
+    abnormal = {row["employee_id"]: row for row in data["abnormal_employees"]}
+    assert abnormal["E_NOREC"]["status"] == "旷工"
+    absent_drill = {row["employee_id"]: row for row in data["drilldowns"]["absent_count"]}
+    assert absent_drill["E_NOREC"]["anomaly_detail"] == "旷工"
 
 
 def test_detail_records_include_shift_time_column(client):
@@ -505,6 +695,31 @@ def test_detail_shift_time_respects_department_filter(client):
     assert by_emp["E_SOLO"]["shift_time"] == "09:00-18:00"
     assert by_emp["E_LEADER"]["shift_time"] is None
     assert "E_HR" not in by_emp
+
+
+def test_same_minute_with_extra_seconds_is_not_late_or_early(client, org):
+    org.add(_active_employee("E_SECONDS", "秒级打卡员工"))
+    org.flush()
+    org.add(_shift_day("E_SECONDS"))
+    org.add(
+        _attendance_record(
+            "E_SECONDS",
+            DAY,
+            in_result="Normal",
+            out_result="Normal",
+            check_in=_epoch(9) + 45,
+            check_out=_epoch(18) + 30,
+            shift_in=_epoch(9),
+            shift_out=_epoch(18),
+        )
+    )
+    org.flush()
+
+    data = _dashboard(client)
+    detail = {row["employee_id"]: row for row in data["records"]}
+    assert detail["E_SECONDS"]["status"] == "正常"
+    assert data["summary"]["late_count"] == 1
+    assert data["summary"]["early_leave_count"] == 1
 
 
 def test_shift_time_only_one_end_present_returns_null(db, org):
@@ -535,7 +750,7 @@ def test_drilldowns_match_card_counts(client):
     assert len(drill["missing_punch_count"]) == summary["missing_punch_count"]
     assert {row["employee_id"] for row in drill["late_count"]} == {"E_EMP1"}
     assert {row["employee_id"] for row in drill["early_leave_count"]} == {"E_EMP2"}
-    assert {row["employee_id"] for row in drill["missing_punch_count"]} == {"E_SOLO", "E_OTHER"}
+    assert {row["employee_id"] for row in drill["missing_punch_count"]} == {"E_SOLO"}
     assert {row["employee_id"] for row in drill["absent_count"]} == {"E_OTHER"}
     assert {row["employee_id"] for row in drill["attendance_rate"]} == {
         row["employee_id"] for row in drill["actual_count"]
@@ -585,3 +800,159 @@ def test_drilldowns_respect_department_filter_and_empty_metrics(client):
     assert hr_data["summary"]["late_count"] == 0
     assert hr_data["drilldowns"]["late_count"] == []
     assert hr_data["drilldowns"]["absent_count"] == []
+
+
+# ---------------------------------------------------------------------------
+# 当日休假（休息日 / 事假 / 年假）
+# ---------------------------------------------------------------------------
+
+
+def _leave_rule(
+    emp_id: str,
+    description: str,
+    *,
+    day: date = DAY,
+    status: int = 1,
+    version_no: int = 1,
+) -> WorkdayRule:
+    return WorkdayRule(
+        rule_date=day,
+        rule_type="LEAVE",
+        employee_id=emp_id,
+        description=description,
+        status=status,
+        version_no=version_no,
+    )
+
+
+def test_leave_summary_counts_rest_day_personal_and_annual(client, org):
+    baseline = _dashboard(client)["summary"]
+    assert baseline["leave_count"] == 1
+    assert baseline["rest_day_count"] == 1
+    assert baseline["personal_leave_count"] == 0
+    assert baseline["annual_leave_count"] == 0
+
+    org.add(_active_employee("E_PERSONAL", "事假员工"))
+    org.add(_active_employee("E_ANNUAL", "年假员工", dept_id="D_OTHER"))
+    org.flush()
+    org.add(_shift_day("E_PERSONAL"))
+    org.add(_shift_day("E_ANNUAL"))
+    org.add(_leave_rule("E_PERSONAL", "事假"))
+    org.add(_leave_rule("E_ANNUAL", "带薪年假"))
+    # 即使年假员工当天有迟到打卡，也不计入迟到/异常统计
+    org.add(
+        _attendance_record(
+            "E_ANNUAL",
+            DAY,
+            in_result="Late",
+            check_in=_epoch(9, 20),
+            check_out=_epoch(18),
+            shift_in=_epoch(9),
+            shift_out=_epoch(18),
+            anomalies=["late"],
+        )
+    )
+    org.flush()
+
+    data = _dashboard(client)
+    summary = data["summary"]
+    assert summary["leave_count"] == 3
+    assert summary["rest_day_count"] == 1
+    assert summary["personal_leave_count"] == 1
+    assert summary["annual_leave_count"] == 1
+    assert summary["expected_count"] == 7
+    assert summary["actual_count"] == 6
+    assert summary["late_count"] == 1
+    assert summary["early_leave_count"] == 1
+    assert summary["missing_punch_count"] == 1
+    assert summary["absent_count"] == 1
+
+    leave_rows = data["drilldowns"]["leave_count"]
+    assert len(leave_rows) == 3
+    by_type = {row["leave_type"]: row for row in leave_rows}
+    assert set(by_type) == {"休息日", "事假", "年假"}
+    assert by_type["休息日"]["employee_id"] == "E_REST"
+    assert by_type["事假"]["employee_id"] == "E_PERSONAL"
+    assert by_type["年假"]["employee_id"] == "E_ANNUAL"
+    assert by_type["事假"]["department_name"] == "业务部"
+    for row in leave_rows:
+        for key in (
+            "employee_name",
+            "department_name",
+            "position",
+            "leave_type",
+            "leave_time",
+        ):
+            assert key in row
+        assert row["leave_time"] == "全天"
+
+    detail = {row["employee_id"]: row for row in data["records"]}
+    assert detail["E_PERSONAL"]["status"] == "请假/免打卡"
+    assert detail["E_ANNUAL"]["status"] == "请假/免打卡"
+
+    abnormal = {row["employee_id"] for row in data["abnormal_employees"]}
+    assert "E_PERSONAL" not in abnormal
+    assert "E_ANNUAL" not in abnormal
+    for metric in (
+        "late_count",
+        "early_leave_count",
+        "missing_punch_count",
+        "absent_count",
+    ):
+        ids = {row["employee_id"] for row in data["drilldowns"][metric]}
+        assert "E_PERSONAL" not in ids
+        assert "E_ANNUAL" not in ids
+
+
+def test_leave_counts_follow_department_and_date_filter(client, org):
+    org.add(_active_employee("E_PERSONAL", "事假员工"))
+    org.add(_active_employee("E_ANNUAL", "年假员工", dept_id="D_OTHER"))
+    org.flush()
+    org.add(_shift_day("E_PERSONAL"))
+    org.add(_shift_day("E_ANNUAL"))
+    org.add(_leave_rule("E_PERSONAL", "事假"))
+    org.add(_leave_rule("E_ANNUAL", "年假"))
+    org.flush()
+
+    biz = _dashboard(client, department_id="D_BIZ")["summary"]
+    assert biz["leave_count"] == 1
+    assert biz["rest_day_count"] == 0
+    assert biz["personal_leave_count"] == 1
+    assert biz["annual_leave_count"] == 0
+
+    other = _dashboard(client, department_id="D_OTHER")["summary"]
+    assert other["leave_count"] == 2
+    assert other["rest_day_count"] == 1
+    assert other["personal_leave_count"] == 0
+    assert other["annual_leave_count"] == 1
+
+    empty_day = _dashboard(
+        client,
+        date=(DAY - timedelta(days=1)).isoformat(),
+        department_id="D_BIZ",
+    )
+    assert empty_day["summary"]["leave_count"] == 0
+    assert empty_day["summary"]["rest_day_count"] == 0
+    assert empty_day["summary"]["personal_leave_count"] == 0
+    assert empty_day["summary"]["annual_leave_count"] == 0
+    assert empty_day["drilldowns"]["leave_count"] == []
+
+
+def test_disabled_or_non_target_leave_rules_not_counted(client, org):
+    org.add(_active_employee("E_DISABLED", "停用年假规则员工"))
+    org.add(_active_employee("E_SICK", "病假员工"))
+    org.flush()
+    org.add(_shift_day("E_DISABLED"))
+    org.add(_shift_day("E_SICK"))
+    org.add(_leave_rule("E_DISABLED", "年假", status=0))
+    org.add(_leave_rule("E_SICK", "病假"))
+    org.flush()
+
+    data = _dashboard(client)
+    assert data["summary"]["leave_count"] == 1
+    assert data["summary"]["rest_day_count"] == 1
+    assert data["summary"]["personal_leave_count"] == 0
+    assert data["summary"]["annual_leave_count"] == 0
+    assert {
+        row["employee_id"] for row in data["drilldowns"]["leave_count"]
+    } == {"E_REST"}

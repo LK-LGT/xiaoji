@@ -100,10 +100,7 @@ def _configured_no_shift_names() -> set[str]:
 
 
 def no_shift_department_ids(db: Session) -> set[str]:
-    """配置里点名的部门 → 它们的全部部门 ID（含下级）。
-
-    配置写名字不写 ID：飞书同步会重写部门表，名字比 ID 稳定。
-    """
+    """无排班部门 ID 集合（含下级），已配置差异化规则的部门自动移出。"""
     names = _configured_no_shift_names()
     if not names:
         return set()
@@ -112,7 +109,11 @@ def no_shift_department_ids(db: Session) -> set[str]:
     if not root_ids:
         logger.warning("考勤无排班部门配置未匹配到任何部门，本次按全部有排班处理")
         return set()
-    return _department_descendants(db, root_ids)
+    expanded = set(_department_descendants(db, root_ids))
+    from .attendance_rule_config import load_rule_book
+
+    book = load_rule_book(db)
+    return {dept_id for dept_id in expanded if not book.is_configured_department(dept_id)}
 
 
 def is_no_shift_employee(db: Session, department_id: str | None) -> bool:
@@ -324,6 +325,105 @@ def _day_status(work_date: date, records: list[AttendanceRecord], *, no_shift: b
 # ---------------------------------------------------------------------------
 
 
+def _engine_day_status(
+    work_date: date,
+    day_judgment: Any,
+    records: list[AttendanceRecord],
+) -> DayStatus:
+    """把规则引擎的日判定转成周期提醒用的 DayStatus。"""
+    weekday_label = _WEEKDAY_LABELS[work_date.weekday()]
+    times = _times_label(records)
+    status = day_judgment.status
+    abnormal = False
+    if status == "正常":
+        kind = "normal"
+        label = f"正常（{day_judgment.buffer_note}）" if day_judgment.buffer_note else "正常"
+    elif status == "迟到":
+        kind = "late"
+        abnormal = True
+        label = f"迟到 {day_judgment.late_minutes} 分钟" if day_judgment.late_minutes else "迟到"
+    elif status == "早退":
+        kind = "early_leave"
+        abnormal = True
+        label = f"早退 {day_judgment.early_minutes} 分钟" if day_judgment.early_minutes else "早退"
+    elif status == "缺卡":
+        kind = "missing_punch"
+        abnormal = True
+        missing = list(getattr(day_judgment, "missing_ends", ()) or ())
+        if missing:
+            label = "、".join(missing)
+        else:
+            label = "缺卡"
+    elif status == "旷工":
+        kind = "absent"
+        abnormal = True
+        label = "旷工"
+    elif status == "请假/免打卡":
+        kind = "leave"
+        label = "请假/免打卡"
+    elif status == "免打卡":
+        kind = "exempt"
+        label = "免打卡"
+    elif status == "休息":
+        kind = "rest"
+        label = "休息（免打卡）"
+    elif status == "待打卡":
+        kind = "none"
+        label = "待打卡"
+    else:
+        kind = "none"
+        label = status or "未排班"
+    return DayStatus(
+        work_date=work_date,
+        weekday_label=weekday_label,
+        abnormal=abnormal,
+        label=label,
+        kind=kind,
+        times=times,
+    )
+
+
+def _configured_employee_days(
+    db: Session,
+    employee: Employee,
+    start: date,
+    end: date,
+    grouped: dict[date, list[AttendanceRecord]],
+) -> tuple[DayStatus, ...]:
+    from . import attendance_judgment as engine
+    from .attendance_rule_config import load_month_judgments, load_rule_book
+
+    book = load_rule_book(db)
+    months: list[tuple[int, int]] = []
+    cursor = date(start.year, start.month, 1)
+    while cursor <= end:
+        months.append((cursor.year, cursor.month))
+        cursor = date(cursor.year + (1 if cursor.month == 12 else 0), 1 if cursor.month == 12 else cursor.month + 1, 1)
+    days: list[DayStatus] = []
+    for year, month in months:
+        month_days = engine.month_range(year, month)
+        judgments = load_month_judgments(
+            db, [employee], book, year, month, today=date.today()
+        ).get(employee.id, {})
+        for day in month_days:
+            if day < start or day > end:
+                continue
+            day_judgment = judgments.get(day)
+            if day_judgment is None:
+                continue
+            status = day_judgment.status
+            if (
+                not day_judgment.expected
+                and not day_judgment.actual
+                and day not in grouped
+                and status != "请假/免打卡"
+            ):
+                continue
+            days.append(_engine_day_status(day, day_judgment, grouped.get(day, [])))
+    days.sort(key=lambda item: item.work_date)
+    return tuple(days)
+
+
 def build_employee_period(
     db: Session,
     employee: Employee,
@@ -345,6 +445,20 @@ def build_employee_period(
     for record in rows:
         grouped[record.work_date].append(record)
 
+    from .attendance_rule_config import load_rule_book, resolve_employee_rule
+
+    book = load_rule_book(db)
+    rule = resolve_employee_rule(employee, employee.department_id, book)
+    if not rule.is_legacy:
+        days = _configured_employee_days(db, employee, start, end, grouped)
+        return EmployeePeriod(
+            employee=employee,
+            start=start,
+            end=end,
+            no_shift=False,
+            days=days,
+        )
+
     days = tuple(
         _day_status(day, grouped[day], no_shift=no_shift) for day in sorted(grouped)
     )
@@ -364,24 +478,60 @@ def build_periods(
     *,
     employee_ids: Iterable[str] | None = None,
 ) -> list[EmployeePeriod]:
-    """周期内有考勤记录的在职员工（按员工 ID 排序）。"""
-    stmt = (
-        select(Employee)
-        .join(AttendanceRecord, AttendanceRecord.employee_id == Employee.id)
-        .where(
-            AttendanceRecord.work_date >= start,
-            AttendanceRecord.work_date <= end,
-            Employee.employment_status == "active",
-        )
-        .distinct()
-        .order_by(Employee.id)
-    )
+    """周期内有考勤记录或配置了规则的在职员工（按员工 ID 排序）。"""
+
+    from ..domain.shift_models import EmployeeShiftDay
+    from .attendance_rule_config import load_rule_book
+
+    record_ids = {
+        str(value)
+        for value in db.execute(
+            select(AttendanceRecord.employee_id)
+            .where(
+                AttendanceRecord.work_date >= start,
+                AttendanceRecord.work_date <= end,
+            )
+            .distinct()
+        ).scalars()
+    }
+    configured_dept_ids: set[str] = set()
+    book = load_rule_book(db)
+    if book.all_bindings:
+        configured_dept_ids = {
+            dept_id
+            for dept_id in (
+                db.execute(select(Department.id)).scalars()
+            )
+            if book.is_configured_department(str(dept_id))
+        }
+    extra_ids: set[str] = set()
+    if configured_dept_ids:
+        extra_ids = {
+            str(value)
+            for value in db.execute(
+                select(Employee.id)
+                .join(EmployeeShiftDay, EmployeeShiftDay.employee_id == Employee.id)
+                .where(
+                    EmployeeShiftDay.work_date >= start,
+                    EmployeeShiftDay.work_date <= end,
+                    Employee.employment_status == "active",
+                    Employee.department_id.in_(configured_dept_ids),
+                )
+                .distinct()
+            ).scalars()
+        }
+    all_ids = record_ids | extra_ids
     wanted = {str(value) for value in employee_ids} if employee_ids is not None else None
     if wanted is not None:
-        if not wanted:
-            return []
-        stmt = stmt.where(Employee.id.in_(wanted))
+        all_ids &= wanted
+    if not all_ids:
+        return []
 
+    stmt = (
+        select(Employee)
+        .where(Employee.id.in_(all_ids), Employee.employment_status == "active")
+        .order_by(Employee.id)
+    )
     no_shift_ids = no_shift_department_ids(db)
     periods: list[EmployeePeriod] = []
     for employee in db.execute(stmt).scalars():

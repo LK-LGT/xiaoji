@@ -390,9 +390,30 @@ class AttendanceSyncService:
         if not rows:
             return 0
 
+        from . import attendance_judgment as attendance_engine
+        from .attendance_evidence import compute_effective_counts
+        from .attendance_rule_config import load_rule_book, resolve_employee_rule
+
+        # 配置了多部门规则的员工：按「当前规则」现算生效异常天数（不从原始行统计）
+        row_employee_ids = {row.employee_id for row in rows}
+        employees = {
+            emp.id: emp
+            for emp in self.db.execute(
+                select(Employee).where(Employee.id.in_(row_employee_ids))
+            ).scalars()
+        }
+        rule_book = load_rule_book(self.db)
+        configured_ids: set[str] = set()
+        for emp_id, emp in employees.items():
+            rule = resolve_employee_rule(emp, emp.department_id, rule_book)
+            if not rule.is_legacy:
+                configured_ids.add(emp_id)
+
         # 聚合：(employee_id, period, anomaly_type) → count
         buckets: dict[tuple[str, str, str], dict[str, Any]] = {}
         for row in rows:
+            if row.employee_id in configured_ids:
+                continue
             period = period_of(row.work_date)
             for atype in row.anomaly_types or []:
                 key = (row.employee_id, period, atype)
@@ -417,6 +438,63 @@ class AttendanceSyncService:
             if atype == AttendanceAnomalyType.LEAVE.value:
                 bucket["approved"] = True
 
+        cleared_refs: list[evidence_service.AnomalyInput] = []
+        months: list[tuple[int, int]] = []
+        cursor = date(start_date.year, start_date.month, 1)
+        while cursor <= end_date:
+            months.append((cursor.year, cursor.month))
+            if cursor.month == 12:
+                cursor = date(cursor.year + 1, 1, 1)
+            else:
+                cursor = date(cursor.year, cursor.month + 1, 1)
+        all_types = (
+            "late",
+            "early_leave",
+            "missing_punch",
+            "outside",
+            "leave",
+            "overtime",
+        )
+        for emp_id in sorted(configured_ids):
+            emp = employees[emp_id]
+            for year, month in months:
+                period = f"{year:04d}-{month:02d}"
+                counts = compute_effective_counts(
+                    self.db, emp, emp.department_id, year, month
+                ) or {}
+                for atype in all_types:
+                    enum_type = AttendanceAnomalyType(atype)
+                    cleared_refs.append(
+                        evidence_service.AnomalyInput(
+                            employee_id=emp_id,
+                            period=period,
+                            anomaly_type=enum_type,
+                            count=0,
+                        )
+                    )
+                    if counts.get(atype):
+                        _, month_end = attendance_engine.month_bounds_of(
+                            year, month
+                        )
+                        range_start = max(start_date, date(year, month, 1))
+                        range_end = min(end_date, month_end)
+                        sub_rows = [
+                            r
+                            for r in rows
+                            if r.employee_id == emp_id
+                            and range_start <= r.work_date <= range_end
+                            and r.as_of
+                        ]
+                        latest_as_of = (
+                            max(r.as_of for r in sub_rows) if sub_rows else None
+                        )
+                        buckets[(emp_id, period, atype)] = {
+                            "count": int(counts[atype]),
+                            "as_of": latest_as_of,
+                            "dates": [],
+                            "approved": True if atype == "leave" else None,
+                        }
+
         anomalies: list[evidence_service.AnomalyInput] = []
         for (emp_id, period, atype), bucket in sorted(buckets.items()):
             try:
@@ -435,6 +513,8 @@ class AttendanceSyncService:
                 )
             )
 
+        if cleared_refs:
+            self._clear_existing_evidence(cleared_refs)
         if not anomalies:
             return 0
 

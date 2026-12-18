@@ -628,6 +628,11 @@ export interface AttendanceManagementSummary {
   absent_count: number
   missing_punch_count: number
   total_work_hours: number
+  /** 当日休假总人数 = 休息日 + 事假 + 年假 */
+  leave_count: number
+  rest_day_count: number
+  personal_leave_count: number
+  annual_leave_count: number
 }
 
 /** 各部门工时分布 / 迟到统计。 */
@@ -712,6 +717,9 @@ export interface AttendanceDrilldownRow {
   check_in_time: number | null
   check_out_time: number | null
   anomaly_detail: string
+  /** 仅「当日休假」名单：休息日 / 事假 / 年假 */
+  leave_type?: string
+  leave_time?: string
 }
 
 /** 指标卡片下钻指标 key（与 summary 字段一致）。 */
@@ -724,6 +732,7 @@ export type AttendanceDrilldownMetric =
   | 'early_leave_count'
   | 'absent_count'
   | 'missing_punch_count'
+  | 'leave_count'
 
 /** 【考勤管理】看板响应。 */
 export interface AttendanceManagementDashboard {
@@ -754,5 +763,73 @@ export async function fetchAttendanceManagementDashboard(params: {
         department_id: params.departmentId || undefined,
       },
     },
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 【多部门差异化考勤规则】配置（2026-12-18）
+// ---------------------------------------------------------------------------
+
+export type AttendanceRuleType =
+  | 'flex_time'
+  | 'fixed_time'
+  | 'monthly_buffer'
+  | 'hours_only'
+  | 'exempt'
+
+export interface AttendanceLateBuffer {
+  max_count: number
+  max_minutes: number
+}
+
+export interface AttendanceRuleDepartmentBinding {
+  department_id: string
+  department_name?: string
+  leader_exempt: boolean
+}
+
+export interface AttendanceDepartmentRuleItem {
+  id?: number
+  rule_key: string
+  rule_name: string
+  rule_type: AttendanceRuleType
+  config: {
+    start?: string
+    end?: string
+    late_grace_until?: string
+    required_minutes?: number
+    late_buffer?: AttendanceLateBuffer
+    leader_late_buffer?: AttendanceLateBuffer
+    [key: string]: unknown
+  }
+  enabled: boolean
+  sort_order: number
+  departments: AttendanceRuleDepartmentBinding[]
+}
+
+export interface AttendanceRuleDepartmentOption {
+  id: string
+  name: string
+  parent_id?: string | null
+}
+
+export interface AttendanceRulesResponse {
+  rules: AttendanceDepartmentRuleItem[]
+  departments: AttendanceRuleDepartmentOption[]
+  unassigned_departments: AttendanceRuleDepartmentOption[]
+}
+
+export async function fetchAttendanceRules() {
+  return http.get<AttendanceRulesResponse, AttendanceRulesResponse>(
+    '/attendance/rules',
+  )
+}
+
+export async function saveAttendanceRules(payload: {
+  rules: AttendanceDepartmentRuleItem[]
+}) {
+  return http.put<AttendanceRulesResponse, AttendanceRulesResponse>(
+    '/attendance/rules',
+    payload,
   )
 }

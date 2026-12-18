@@ -1,18 +1,21 @@
-"""【考勤管理】独立板块数据面板聚合（需求 2026-12-17）。
+"""【考勤管理】独立板块数据面板聚合（需求 2026-12-17，2026-12-18 按排班重做）。
 
-数据来源：已有考勤同步写入的 ``attendance_record`` 表（每日同步自动拉取）。
-统计口径沿用现有出勤逻辑：
+数据来源：``employee_shift_day``（飞书排班日历同步）与 ``attendance_record``
+（每日考勤同步）。
 
-- 休息：``check_in_result == "NoNeedCheck"`` 或 ``check_out_result == "NoNeedCheck"``
-  （与 ``attendance_period_notice._is_rest`` 一致）；
-- 应出勤：当日存在非休息考勤记录的在职员工；
-- 实际出勤：应出勤员工中当天有任意实际打卡时间（``check_in_time`` /
-  ``check_out_time`` 非空）；
-- 迟到 / 早退 / 缺卡：沿用同步归类写入的 ``anomaly_types``；
-- 待结算：无实际打卡且上下班结果含 ``Todo``（飞书当日未结算，休息员工当日
-  也会返回 ``Todo`` 或 ``Lack/Todo``），不判旷工、不计入应出勤，明细状态
-  显示「待打卡」，次日结算后再按正式结果统计；
-- 旷工：应出勤但当天上下班均无实际打卡时间；
+状态判定按优先级互斥命中（详见 ``classify_attendance_status``）：
+未排班 → 休息 → 请假/免打卡 → 待打卡 → 正常 → 迟到 → 早退 → 缺卡 → 旷工。
+
+- 未排班：当天无排班记录，不判异常、不计应出勤；
+- 休息：排班明确休息（``is_workday=False`` 或 ``shift_id == "0"``）；
+- 请假/免打卡：有正式班次但飞书结果 ``NoNeedCheck``，不计应出勤、不判旷工；
+- 当日休假：休息日 + 事假 + 年假（按员工互斥归类）：
+  - 休息日：排班为休息；
+  - 事假 / 年假：当天最新生效的个人 LEAVE 规则描述包含对应关键词；
+- 应出勤：有正式班次且非请假免打卡的在职员工（未排班/休息不计）；
+- 实际出勤：应出勤员工中当天有任意实际打卡时间；
+- 待打卡：当天（未结束）打卡不完整；历史日期缺一次为缺卡、0 次为旷工；
+- 迟到 / 早退：上下班时间与班次时间比较，迟到优先于早退与缺卡；
 - 工时：``check_out_time - check_in_time``（秒 / 3600，负值或缺失按 0）。
 
 考勤数据只作参考，不参与算分。
@@ -33,7 +36,19 @@ from ..domain.models import (
     Employee,
     EmployeeDepartment,
 )
+from ..domain.shift_models import EmployeeShiftDay
+from ..domain.workday_models import (
+    RULE_STATUS_ENABLED,
+    RULE_TYPE_LEAVE,
+    WorkdayRule,
+)
+from . import attendance_judgment as attendance_engine
 from .attendance_anomaly_notice import format_shift_time
+from .attendance_rule_config import (
+    load_month_judgments,
+    load_rule_book,
+    resolve_employee_rule,
+)
 
 UNASSIGNED_DEPARTMENT_NAME = "未分配部门"
 
@@ -90,8 +105,161 @@ def record_shift_time(record: AttendanceRecord) -> str | None:
     return None
 
 
+STATUS_UNSCHEDULED = "未排班"
+STATUS_REST = "休息"
+STATUS_PENDING = "待打卡"
+STATUS_NORMAL = "正常"
+STATUS_LATE = "迟到"
+STATUS_EARLY = "早退"
+STATUS_MISSING = "缺卡"
+STATUS_ABSENT = "旷工"
+STATUS_LEAVE = "请假/免打卡"
+STATUS_EXEMPT = "免打卡"
+
+LEAVE_TYPE_REST = "休息日"
+LEAVE_TYPE_PERSONAL = "事假"
+LEAVE_TYPE_ANNUAL = "年假"
+LEAVE_TIME_FULL_DAY = "全天"
+
+SCHEDULE_UNASSIGNED = "unassigned"
+SCHEDULE_REST = "rest"
+SCHEDULE_WORK = "work"
+
+
+def schedule_state(shift_day: EmployeeShiftDay | None) -> str:
+    """排班状态：未排班（无排班记录）/ 休息 / 正式班次。"""
+    if shift_day is None:
+        return SCHEDULE_UNASSIGNED
+    if not shift_day.is_workday or (shift_day.shift_id or "") in ("", "0"):
+        return SCHEDULE_REST
+    return SCHEDULE_WORK
+
+
+def classify_leave_description(description: str | None) -> str | None:
+    """把个人请假规则描述归类为「年假」或「事假」，其他描述不计入。"""
+    text = (description or "").strip()
+    if LEAVE_TYPE_ANNUAL in text:
+        return LEAVE_TYPE_ANNUAL
+    if LEAVE_TYPE_PERSONAL in text:
+        return LEAVE_TYPE_PERSONAL
+    return None
+
+
+def _effective_leave_types(
+    db: Session, target_date: date, employee_ids: set[str]
+) -> dict[str, str]:
+    """员工在 target_date 生效的「年假 / 事假」类型（每人取最新启用版本）。"""
+    if not employee_ids:
+        return {}
+    rules = list(
+        db.execute(
+            select(WorkdayRule)
+            .where(
+                WorkdayRule.rule_date == target_date,
+                WorkdayRule.rule_type == RULE_TYPE_LEAVE,
+                WorkdayRule.status == RULE_STATUS_ENABLED,
+                WorkdayRule.employee_id.in_(employee_ids),
+            )
+            .order_by(WorkdayRule.employee_id, WorkdayRule.version_no.desc())
+        ).scalars()
+    )
+    latest: dict[str, WorkdayRule] = {}
+    for rule in rules:
+        if rule.employee_id and rule.employee_id not in latest:
+            latest[rule.employee_id] = rule
+    result: dict[str, str] = {}
+    for employee_id, rule in latest.items():
+        leave_type = classify_leave_description(rule.description)
+        if leave_type is not None:
+            result[employee_id] = leave_type
+    return result
+
+
+def _first_check_in(records: list[AttendanceRecord]) -> int | None:
+    return next(
+        (row.check_in_time for row in records if row.check_in_time is not None),
+        None,
+    )
+
+
+def _last_check_out(records: list[AttendanceRecord]) -> int | None:
+    return next(
+        (
+            row.check_out_time
+            for row in reversed(records)
+            if row.check_out_time is not None
+        ),
+        None,
+    )
+
+
+def classify_attendance_status(
+    shift_day: EmployeeShiftDay | None,
+    records: list[AttendanceRecord],
+    *,
+    target_date: date,
+    today: date,
+    approved_leave: bool = False,
+) -> str:
+    """按优先级判定员工当日考勤状态（互斥，命中第一条即返回）。
+
+    优先级：未排班 → 休息 → 请假/免打卡 → 待打卡 → 正常 → 迟到 → 早退
+    → 缺卡 → 旷工。待打卡仅对当天未完整打卡生效；历史日期缺一次打卡为
+    缺卡，迟到/早退优先于缺卡判定。
+    """
+    state = schedule_state(shift_day)
+    if state == SCHEDULE_UNASSIGNED:
+        return STATUS_UNSCHEDULED
+    if state == SCHEDULE_REST:
+        return STATUS_REST
+    if approved_leave or any(is_rest_record(row) for row in records):
+        return STATUS_LEAVE
+
+    check_in = _first_check_in(records)
+    check_out = _last_check_out(records)
+    shift_in = next(
+        (row.check_in_shift_time for row in records if row.check_in_shift_time is not None),
+        None,
+    )
+    shift_out = next(
+        (row.check_out_shift_time for row in records if row.check_out_shift_time is not None),
+        None,
+    )
+
+    day_ended = target_date < today
+    if not day_ended and (check_in is None or check_out is None):
+        return STATUS_PENDING
+
+    anomalies = {key for row in records for key in (row.anomaly_types or [])}
+    # 班次时间粒度到分钟，打卡时间带秒，按分钟比较避免 10:26:15 被误判晚于 10:26:00
+    late = (
+        check_in is not None
+        and shift_in is not None
+        and check_in // 60 > shift_in // 60
+    )
+    early = (
+        check_out is not None
+        and shift_out is not None
+        and check_out // 60 < shift_out // 60
+    )
+    if shift_in is None and "late" in anomalies:
+        late = True
+    if shift_out is None and "early_leave" in anomalies:
+        early = True
+
+    if late:
+        return STATUS_LATE
+    if early:
+        return STATUS_EARLY
+    if check_in is None and check_out is None:
+        return STATUS_ABSENT
+    if check_in is None or check_out is None:
+        return STATUS_MISSING
+    return STATUS_NORMAL
+
+
 def record_status(record: AttendanceRecord) -> str:
-    """明细行状态标签。"""
+    """单条记录的状态标签（旧口径，保留供兼容调用）。"""
     if is_rest_record(record):
         return "休息"
     if is_pending_record(record):
@@ -138,6 +306,9 @@ def _drilldown_row(
     dept_id: str | None,
     dept_name_fn,
     work_records: list[AttendanceRecord],
+    status: str,
+    effective_types: list[str] | None = None,
+    engine_day: attendance_engine.DayJudgment | None = None,
 ) -> dict[str, Any]:
     shifts = list(
         dict.fromkeys(
@@ -146,28 +317,46 @@ def _drilldown_row(
             if value
         )
     )
-    check_in_time = next(
-        (row.check_in_time for row in work_records if row.check_in_time is not None),
-        None,
-    )
-    check_out_time = next(
-        (
-            row.check_out_time
-            for row in reversed(work_records)
-            if row.check_out_time is not None
-        ),
-        None,
-    )
+    check_in_time = _first_check_in(work_records)
+    check_out_time = _last_check_out(work_records)
     labels: list[str] = []
-    for row in work_records:
-        for label in record_anomaly_detail(row):
-            if label not in labels:
-                labels.append(label)
-    if not any(has_punch(row) for row in work_records):
+    if effective_types is not None:
+        if status in {
+            STATUS_PENDING,
+            STATUS_ABSENT,
+            STATUS_NORMAL,
+            STATUS_EXEMPT,
+            STATUS_LEAVE,
+            STATUS_REST,
+            STATUS_UNSCHEDULED,
+        }:
+            labels = [status]
+        else:
+            label_map = {
+                "late": "迟到",
+                "early_leave": "早退",
+                "missing_punch": "缺卡",
+                "outside": "外勤",
+            }
+            labels = [label_map.get(t, t) for t in effective_types]
+        if engine_day is not None and engine_day.buffer_note:
+            labels.append(engine_day.buffer_note)
+        if not labels:
+            labels = [status]
+    elif status == STATUS_PENDING:
+        labels = ["待打卡"]
+    elif status == STATUS_ABSENT:
         # 应出勤但上下班均无打卡：明细状态与卡片口径统一为「旷工」
         labels = ["旷工"]
-    elif not labels:
+    elif status == STATUS_NORMAL:
         labels = ["正常"]
+    else:
+        for row in work_records:
+            for label in record_anomaly_detail(row):
+                if label not in labels:
+                    labels.append(label)
+        if not labels:
+            labels = [status]
     return {
         "employee_id": employee.id,
         "employee_name": employee.name,
@@ -243,8 +432,35 @@ def build_management_dashboard(
 
     employee_by_id = {employee.id: employee for employee in scoped_employees}
     employee_ids = set(employee_by_id)
+    today = date.today()
 
+    # ── 多部门差异化规则：配置了规则的员工按规则引擎现算 ──
+    rule_book = load_rule_book(db)
+    rule_by_employee = {}
+    configured_employees: list[Employee] = []
+    for employee in scoped_employees:
+        rule = resolve_employee_rule(
+            employee, employee_department.get(employee.id), rule_book
+        )
+        if not rule.is_legacy:
+            rule_by_employee[employee.id] = rule
+            configured_employees.append(employee)
+    month_judgments = (
+        load_month_judgments(
+            db,
+            configured_employees,
+            rule_book,
+            target_date.year,
+            target_date.month,
+            today=today,
+            department_by_employee=employee_department,
+        )
+        if configured_employees
+        else {}
+    )
     records_by_employee: dict[str, list[AttendanceRecord]] = defaultdict(list)
+    shift_by_employee: dict[str, EmployeeShiftDay] = {}
+    leave_type_by_employee = _effective_leave_types(db, target_date, employee_ids)
     if employee_ids:
         rows = list(
             db.execute(
@@ -258,6 +474,18 @@ def build_management_dashboard(
         )
         for row in rows:
             records_by_employee[row.employee_id].append(row)
+        shift_rows = list(
+            db.execute(
+                select(EmployeeShiftDay)
+                .where(
+                    EmployeeShiftDay.work_date == target_date,
+                    EmployeeShiftDay.employee_id.in_(employee_ids),
+                )
+                .order_by(EmployeeShiftDay.id)
+            ).scalars()
+        )
+        for shift_row in shift_rows:
+            shift_by_employee.setdefault(shift_row.employee_id, shift_row)
 
     expected_ids: set[str] = set()
     actual_ids: set[str] = set()
@@ -267,34 +495,82 @@ def build_management_dashboard(
     missing_ids: set[str] = set()
     hours_by_employee: dict[str, float] = defaultdict(float)
     work_records_by_employee: dict[str, list[AttendanceRecord]] = {}
+    schedule_state_by_employee: dict[str, str] = {}
+    status_by_employee: dict[str, str] = {}
+    rest_ids: set[str] = set()
+    personal_leave_ids: set[str] = set()
+    annual_leave_ids: set[str] = set()
+    effective_anomalies_by_employee: dict[str, list[str]] = {}
+    raw_anomalies_by_employee: dict[str, list[str]] = {}
+    engine_day_by_employee: dict[str, attendance_engine.DayJudgment] = {
+        emp.id: day for emp, day in (
+            (emp, month_judgments.get(emp.id, {}).get(target_date))
+            for emp in configured_employees
+        ) if day is not None
+    }
 
     for employee_id in employee_ids:
         records = records_by_employee.get(employee_id, [])
-        if not records:
-            continue
-        work_records = [
-            row
-            for row in records
-            if not is_rest_record(row) and not is_pending_record(row)
-        ]
-        if not work_records:
-            continue
-        expected_ids.add(employee_id)
-        if any(has_punch(row) for row in work_records):
-            actual_ids.add(employee_id)
+        shift_day = shift_by_employee.get(employee_id)
+        approved_leave = leave_type_by_employee.get(employee_id)
+        engine_day = engine_day_by_employee.get(employee_id)
+        if engine_day is not None:
+            if engine_day.status == attendance_engine.STATUS_REST:
+                state = SCHEDULE_REST
+            elif engine_day.status == attendance_engine.STATUS_UNSCHEDULED:
+                state = SCHEDULE_UNASSIGNED
+            else:
+                state = SCHEDULE_WORK
+            status = engine_day.status
+            effective_anomalies_by_employee[employee_id] = list(
+                engine_day.anomaly_types
+            )
+            raw_anomalies_by_employee[employee_id] = list(
+                engine_day.raw_anomaly_types
+            )
         else:
+            state = schedule_state(shift_day)
+            status = classify_attendance_status(
+                shift_day,
+                records,
+                target_date=target_date,
+                today=today,
+                approved_leave=approved_leave is not None,
+            )
+        schedule_state_by_employee[employee_id] = state
+        status_by_employee[employee_id] = status
+        if state == SCHEDULE_REST:
+            rest_ids.add(employee_id)
+        elif approved_leave == LEAVE_TYPE_PERSONAL:
+            personal_leave_ids.add(employee_id)
+        elif approved_leave == LEAVE_TYPE_ANNUAL:
+            annual_leave_ids.add(employee_id)
+        if engine_day is not None:
+            if not engine_day.expected:
+                continue
+            expected_ids.add(employee_id)
+            work_records_by_employee[employee_id] = records
+            hours_by_employee[employee_id] = engine_day.work_hours
+            if engine_day.actual:
+                actual_ids.add(employee_id)
+        else:
+            if state != SCHEDULE_WORK or status == STATUS_LEAVE:
+                continue
+            expected_ids.add(employee_id)
+            work_records_by_employee[employee_id] = records
+            hours_by_employee[employee_id] = sum(
+                record_work_hours(row) for row in records
+            )
+            if any(has_punch(row) for row in records):
+                actual_ids.add(employee_id)
+        if status == STATUS_ABSENT:
             absent_ids.add(employee_id)
-        anomalies = {key for row in work_records for key in (row.anomaly_types or [])}
-        if "late" in anomalies:
+        elif status == STATUS_LATE:
             late_ids.add(employee_id)
-        if "early_leave" in anomalies:
+        elif status == STATUS_EARLY:
             early_ids.add(employee_id)
-        if "missing_punch" in anomalies:
+        elif status == STATUS_MISSING:
             missing_ids.add(employee_id)
-        hours_by_employee[employee_id] = sum(
-            record_work_hours(row) for row in work_records
-        )
-        work_records_by_employee[employee_id] = work_records
 
     expected_count = len(expected_ids)
     actual_count = len(actual_ids)
@@ -381,27 +657,25 @@ def build_management_dashboard(
         )
     )
 
-    # ── 异常员工清单（状态非正常 / 休息：迟到、早退、缺卡、旷工）──
+    # ── 异常员工清单（迟到、早退、缺卡、旷工）──
+    abnormal_statuses = {STATUS_LATE, STATUS_EARLY, STATUS_MISSING, STATUS_ABSENT}
     abnormal_employees: list[dict[str, Any]] = []
     for employee_id in expected_ids:
         employee = employee_by_id[employee_id]
         dept_id = employee_department.get(employee_id)
-        work_records = [
-            row
-            for row in records_by_employee.get(employee_id, [])
-            if not is_rest_record(row) and not is_pending_record(row)
-        ]
-        statuses = [record_status(row) for row in work_records]
-        abnormal_statuses = [
-            s for s in statuses if s not in ("正常", "休息", "待打卡")
-        ]
-        if not abnormal_statuses:
+        status = status_by_employee[employee_id]
+        if status not in abnormal_statuses:
             continue
-        anomaly_list: list[str] = []
-        for row in work_records:
-            for key in row.anomaly_types or []:
-                if key not in anomaly_list:
-                    anomaly_list.append(key)
+        work_records = records_by_employee.get(employee_id, [])
+        if employee_id in effective_anomalies_by_employee:
+            anomaly_list = list(effective_anomalies_by_employee[employee_id])
+        else:
+            anomaly_list = []
+            for row in work_records:
+                for key in row.anomaly_types or []:
+                    if key not in anomaly_list:
+                        anomaly_list.append(key)
+        engine_day = engine_day_by_employee.get(employee_id)
         abnormal_employees.append(
             {
                 "employee_id": employee_id,
@@ -409,10 +683,18 @@ def build_management_dashboard(
                 "department_id": dept_id,
                 "department_name": dept_name(dept_id),
                 "work_date": target_date.isoformat(),
-                "status": "、".join(dict.fromkeys(abnormal_statuses)),
+                "status": status,
                 "anomaly_types": anomaly_list,
-                "check_in_time": work_records[0].check_in_time,
-                "check_out_time": work_records[-1].check_out_time,
+                "raw_anomaly_types": list(raw_anomalies_by_employee.get(employee_id, [])),
+                "late_minutes": engine_day.late_minutes if engine_day else 0,
+                "early_minutes": engine_day.early_minutes if engine_day else 0,
+                "late_waived_minutes": engine_day.late_waived_minutes if engine_day else 0,
+                "buffer_note": engine_day.buffer_note if engine_day else "",
+                "rule_key": rule_by_employee[employee_id].rule_key
+                if employee_id in rule_by_employee
+                else None,
+                "check_in_time": _first_check_in(work_records),
+                "check_out_time": _last_check_out(work_records),
                 "work_hours": round(hours_by_employee.get(employee_id, 0.0), 2),
             }
         )
@@ -440,7 +722,43 @@ def build_management_dashboard(
     records: list[dict[str, Any]] = []
     for employee in sorted(scoped_employees, key=lambda item: item.id):
         dept_id = employee_department.get(employee.id)
-        for row in records_by_employee.get(employee.id, []):
+        status = status_by_employee[employee.id]
+        employee_records = records_by_employee.get(employee.id, [])
+        if not employee_records:
+            if schedule_state_by_employee.get(employee.id) != SCHEDULE_WORK:
+                continue
+            records.append(
+                {
+                    "id": None,
+                    "employee_id": employee.id,
+                    "employee_name": employee.name,
+                    "department_id": dept_id,
+                    "department_name": dept_name(dept_id),
+                    "work_date": target_date.isoformat(),
+                    "shift_seq": 0,
+                    "task_shift_type": 0,
+                    "shift_time": None,
+                    "check_in_result": None,
+                    "check_out_result": None,
+                    "check_in_time": None,
+                    "check_out_time": None,
+                    "check_in_location": None,
+                    "check_out_location": None,
+                    "is_field": False,
+                    "anomaly_types": [],
+                    "work_hours": 0.0,
+                    "status": status,
+                }
+            )
+            continue
+        engine_day = engine_day_by_employee.get(employee.id)
+        for row in employee_records:
+            raw_types = list(row.anomaly_types or [])
+            effective_types = (
+                list(effective_anomalies_by_employee.get(employee.id, []))
+                if employee.id in effective_anomalies_by_employee
+                else raw_types
+            )
             records.append(
                 {
                     "id": row.id,
@@ -459,24 +777,74 @@ def build_management_dashboard(
                     "check_in_location": row.check_in_location,
                     "check_out_location": row.check_out_location,
                     "is_field": row.is_field,
-                    "anomaly_types": list(row.anomaly_types or []),
-                    "work_hours": round(record_work_hours(row), 2),
-                    "status": record_status(row),
+                    "anomaly_types": effective_types,
+                    "raw_anomaly_types": raw_types,
+                    "late_minutes": engine_day.late_minutes if engine_day else 0,
+                    "early_minutes": engine_day.early_minutes if engine_day else 0,
+                    "late_waived_minutes": engine_day.late_waived_minutes
+                    if engine_day
+                    else 0,
+                    "buffer_note": engine_day.buffer_note if engine_day else "",
+                    "rule_key": rule_by_employee[employee.id].rule_key
+                    if employee.id in rule_by_employee
+                    else None,
+                    "work_hours": round(
+                        engine_day.work_hours
+                        if engine_day
+                        else record_work_hours(row),
+                        2,
+                    ),
+                    "status": status,
                 }
             )
 
-    def drilldown_rows(ids: set[str]) -> list[dict[str, Any]]:
+    def _drilldown_rows(ids: set[str]) -> list[dict[str, Any]]:
         rows = [
             _drilldown_row(
                 employee_by_id[employee_id],
                 employee_department.get(employee_id),
                 dept_name,
                 work_records_by_employee.get(employee_id, []),
+                status_by_employee[employee_id],
+                effective_anomalies_by_employee.get(employee_id),
+                engine_day_by_employee.get(employee_id),
             )
             for employee_id in ids
         ]
         rows.sort(key=lambda row: (row["department_name"], row["employee_name"]))
         return rows
+
+    def drilldown_rows(ids: set[str]) -> list[dict[str, Any]]:
+        return _drilldown_rows(ids)
+
+    leave_category_by_employee: dict[str, str] = {}
+    for employee_id in rest_ids:
+        leave_category_by_employee[employee_id] = LEAVE_TYPE_REST
+    for employee_id in personal_leave_ids:
+        leave_category_by_employee.setdefault(employee_id, LEAVE_TYPE_PERSONAL)
+    for employee_id in annual_leave_ids:
+        leave_category_by_employee.setdefault(employee_id, LEAVE_TYPE_ANNUAL)
+
+    leave_rows: list[dict[str, Any]] = []
+    for employee_id, leave_type in leave_category_by_employee.items():
+        employee = employee_by_id[employee_id]
+        dept_id = employee_department.get(employee_id)
+        leave_rows.append(
+            {
+                "employee_id": employee_id,
+                "employee_name": employee.name,
+                "department_id": dept_id,
+                "department_name": dept_name(dept_id),
+                "position": employee.position or "",
+                "shift_time": None,
+                "check_in_time": None,
+                "check_out_time": None,
+                "anomaly_detail": leave_type,
+                "leave_type": leave_type,
+                "leave_time": LEAVE_TIME_FULL_DAY,
+            }
+        )
+    leave_rows.sort(key=lambda row: (row["department_name"], row["employee_name"]))
 
     drilldowns = {
         "attendance_rate": drilldown_rows(actual_ids),
@@ -487,7 +855,11 @@ def build_management_dashboard(
         "early_leave_count": drilldown_rows(early_ids),
         "absent_count": drilldown_rows(absent_ids),
         "missing_punch_count": drilldown_rows(missing_ids),
+        "leave_count": leave_rows,
     }
+    rest_day_count = len(rest_ids)
+    personal_leave_count = len(personal_leave_ids)
+    annual_leave_count = len(annual_leave_ids)
 
     return {
         "date": target_date.isoformat(),
@@ -505,6 +877,12 @@ def build_management_dashboard(
             "absent_count": len(absent_ids),
             "missing_punch_count": len(missing_ids),
             "total_work_hours": round(sum(hours_by_employee.values()), 2),
+            "leave_count": (
+                rest_day_count + personal_leave_count + annual_leave_count
+            ),
+            "rest_day_count": rest_day_count,
+            "personal_leave_count": personal_leave_count,
+            "annual_leave_count": annual_leave_count,
         },
         "department_hours": department_hours,
         "department_late_stats": department_late_stats,
