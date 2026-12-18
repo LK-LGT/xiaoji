@@ -208,7 +208,9 @@
       </div>
     </section>
 
-    <AttendanceRecordsPanel />
+    <div id="attendance-records-panel" class="attendance-anchor">
+      <AttendanceRecordsPanel />
+    </div>
 
     <el-dialog
       v-model="dayPlanDialogVisible"
@@ -234,7 +236,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
   ArrowRight,
@@ -260,6 +262,7 @@ import {
 import { currentMonth as getCurrentMonth } from '@/api/performance'
 import { periodMonthKey } from '@/utils/period'
 
+const route = useRoute()
 const router = useRouter()
 const loading = ref(false)
 const errorMessage = ref('')
@@ -497,5 +500,15 @@ watch(currentMonth, (month) => {
   const lastDay = new Date(year, monthNumber, 0).getDate()
   selectedDate.value = new Date(year, monthNumber - 1, Math.min(requestedDay, lastDay))
 })
-onMounted(loadDashboard)
+onMounted(() => {
+  void loadDashboard()
+  if (route.query.section === 'attendance') {
+    requestAnimationFrame(() => {
+      document.getElementById('attendance-records-panel')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      })
+    })
+  }
+})
 </script>

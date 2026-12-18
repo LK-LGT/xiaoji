@@ -4,7 +4,7 @@
 （每日考勤同步）。
 
 状态判定按优先级互斥命中（详见 ``classify_attendance_status``）：
-未排班 → 休息 → 请假/免打卡 → 待打卡 → 正常 → 迟到 → 早退 → 缺卡 → 旷工。
+未排班 → 休息 → 请假/免打卡 → 待打上班卡/待打下班卡 → 正常 → 迟到 → 早退 → 缺卡 → 旷工。
 
 - 未排班：当天无排班记录，不判异常、不计应出勤；
 - 休息：排班明确休息（``is_workday=False`` 或 ``shift_id == "0"``）；
@@ -14,7 +14,7 @@
   - 事假 / 年假：当天最新生效的个人 LEAVE 规则描述包含对应关键词；
 - 应出勤：有正式班次且非请假免打卡的在职员工（未排班/休息不计）；
 - 实际出勤：应出勤员工中当天有任意实际打卡时间；
-- 待打卡：当天（未结束）打卡不完整；历史日期缺一次为缺卡、0 次为旷工；
+- 待打上班卡/待打下班卡：当天（未结束）未打上班卡 / 已打上班卡待打下班卡；历史日期缺一次为缺卡、0 次为旷工；
 - 迟到 / 早退：上下班时间与班次时间比较，迟到优先于早退与缺卡；
 - 工时：``check_out_time - check_in_time``（秒 / 3600，负值或缺失按 0）。
 
@@ -109,6 +109,9 @@ def record_shift_time(record: AttendanceRecord) -> str | None:
 STATUS_UNSCHEDULED = "未排班"
 STATUS_REST = "休息"
 STATUS_PENDING = "待打卡"
+STATUS_PENDING_IN = "待打上班卡"
+STATUS_PENDING_OUT = "待打下班卡"
+PENDING_STATUSES = (STATUS_PENDING, STATUS_PENDING_IN, STATUS_PENDING_OUT)
 STATUS_NORMAL = "正常"
 STATUS_LATE = "迟到"
 STATUS_EARLY = "早退"
@@ -194,6 +197,14 @@ def _last_check_out(records: list[AttendanceRecord]) -> int | None:
     )
 
 
+def _all_no_need_check(records: list[AttendanceRecord], attr: str) -> bool:
+    """所有记录在该打卡端均为飞书「无需打卡」。"""
+    return bool(records) and all(
+        (getattr(row, attr, "") or "").strip() == "NoNeedCheck"
+        for row in records
+    )
+
+
 def _legacy_fallback_status(records: list[AttendanceRecord]) -> tuple[str, str]:
     """无排班数据时回退旧口径（按打卡记录反推应出勤与状态）。
 
@@ -209,7 +220,11 @@ def _legacy_fallback_status(records: list[AttendanceRecord]) -> tuple[str, str]:
         if records and any(is_rest_record(row) for row in records):
             return SCHEDULE_REST, STATUS_REST
         if records:
-            return SCHEDULE_UNASSIGNED, STATUS_PENDING
+            if _first_check_in(records) is None:
+                return SCHEDULE_UNASSIGNED, STATUS_PENDING_IN
+            if _all_no_need_check(records, "check_out_result"):
+                return SCHEDULE_WORK, STATUS_NORMAL
+            return SCHEDULE_UNASSIGNED, STATUS_PENDING_OUT
         return SCHEDULE_UNASSIGNED, STATUS_UNSCHEDULED
     if not any(has_punch(row) for row in work_records):
         return SCHEDULE_WORK, STATUS_ABSENT
@@ -235,8 +250,8 @@ def classify_attendance_status(
 ) -> str:
     """按优先级判定员工当日考勤状态（互斥，命中第一条即返回）。
 
-    优先级：未排班 → 休息 → 请假/免打卡 → 待打卡 → 正常 → 迟到 → 早退
-    → 缺卡 → 旷工。待打卡仅对当天未完整打卡生效；历史日期缺一次打卡为
+    优先级：未排班 → 休息 → 请假/免打卡 → 待打上班卡/待打下班卡 → 正常 → 迟到 → 早退
+    → 缺卡 → 旷工。待打卡文案按打卡阶段拆分，仅对当天未完整打卡生效；历史日期缺一次打卡为
     缺卡，迟到/早退优先于缺卡判定。
     """
     state = schedule_state(shift_day)
@@ -258,9 +273,14 @@ def classify_attendance_status(
         None,
     )
 
+    in_waived = _all_no_need_check(records, "check_in_result")
+    out_waived = _all_no_need_check(records, "check_out_result")
+    has_in = check_in is not None or in_waived
+    has_out = check_out is not None or out_waived
+
     day_ended = target_date < today
-    if not day_ended and (check_in is None or check_out is None):
-        return STATUS_PENDING
+    if not day_ended and (not has_in or not has_out):
+        return STATUS_PENDING_IN if not has_in else STATUS_PENDING_OUT
 
     anomalies = {key for row in records for key in (row.anomaly_types or [])}
     # 班次时间粒度到分钟，打卡时间带秒，按分钟比较避免 10:26:15 被误判晚于 10:26:00
@@ -283,9 +303,9 @@ def classify_attendance_status(
         return STATUS_LATE
     if early:
         return STATUS_EARLY
-    if check_in is None and check_out is None:
+    if not has_in and not has_out:
         return STATUS_ABSENT
-    if check_in is None or check_out is None:
+    if not has_in or not has_out:
         return STATUS_MISSING
     return STATUS_NORMAL
 
@@ -295,7 +315,7 @@ def record_status(record: AttendanceRecord) -> str:
     if is_rest_record(record):
         return "休息"
     if is_pending_record(record):
-        return "待打卡"
+        return STATUS_PENDING_OUT if record.check_in_time is not None else STATUS_PENDING_IN
     if not has_punch(record):
         return "旷工"
     anomalies = set(record.anomaly_types or [])
@@ -354,7 +374,7 @@ def _drilldown_row(
     labels: list[str] = []
     if effective_types is not None:
         if status in {
-            STATUS_PENDING,
+            *PENDING_STATUSES,
             STATUS_ABSENT,
             STATUS_NORMAL,
             STATUS_EXEMPT,
@@ -375,8 +395,8 @@ def _drilldown_row(
             labels.append(engine_day.buffer_note)
         if not labels:
             labels = [status]
-    elif status == STATUS_PENDING:
-        labels = ["待打卡"]
+    elif status in (STATUS_PENDING_IN, STATUS_PENDING_OUT):
+        labels = [status]
     elif status == STATUS_ABSENT:
         # 应出勤但上下班均无打卡：明细状态与卡片口径统一为「旷工」
         labels = ["旷工"]

@@ -498,3 +498,18 @@ def test_scheduled_missing_punch_card_totals(db):
     )
 
     assert "缺卡 1 天" in _md_totals(period.counts, no_shift=False)
+
+
+@pytest.mark.parametrize(
+    ("judgment_status", "expected_label"),
+    [("待打上班卡", "待打上班卡"), ("待打下班卡", "待打下班卡")],
+)
+def test_engine_day_status_keeps_pending_stage_label(judgment_status, expected_label):
+    from backend.app.services.attendance_judgment import DayJudgment
+    from backend.app.services.attendance_period_notice import _engine_day_status
+
+    day = date(2026, 12, 18)
+    status = _engine_day_status(day, DayJudgment(work_date=day, status=judgment_status), [])
+    assert status.label == expected_label
+    assert status.abnormal is False
+    assert status.kind == "none"

@@ -123,6 +123,9 @@ _TEST_SCHEDULER_OFF = {
     # ★ 考勤周期提醒 + 月度核对（2026-12-14）
     #    ⚠️ 后台线程每 60 秒检查触发点；周一/28 号/2 号可能真发飞书卡 ⇒ 必须关。
     "ATTENDANCE_PERIOD_NOTICE_ENABLED": "false",
+    # ★ 人事部每日考勤异常日报（2026-12-18）
+    #    ⚠️ 后台线程每 60 秒检查；到点会真发飞书卡和站内通知 ⇒ 必须关。
+    "ATTENDANCE_HR_DAILY_NOTICE_ENABLED": "false",
 }
 for _key, _value in _TEST_SCHEDULER_OFF.items():
     # ⚠️ 用直接赋值，不用 setdefault ——

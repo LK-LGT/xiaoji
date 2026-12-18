@@ -1965,6 +1965,12 @@ def _md_totals(counts: dict[str, Any], *, no_shift: bool) -> str:
             parts.append(f"早退 {counts['early_leave']} 次")
     if counts.get("missing"):
         parts.append(f"缺卡 {counts['missing']} 天")
+    if counts.get("absent"):
+        parts.append(f"旷工 {counts['absent']} 天")
+    if counts.get("leave"):
+        parts.append(f"请假/休假 {counts['leave']} 天")
+    if counts.get("exempt"):
+        parts.append(f"免打卡 {counts['exempt']} 天")
     if counts.get("rest"):
         parts.append(f"休息 {counts['rest']} 天")
     return " · ".join(parts) if parts else "无异常"
@@ -1998,18 +2004,29 @@ def build_attendance_weekly_card(
     counts: dict[str, Any],
     no_shift: bool,
     url: str = "",
+    leave_days: Any = (),
 ) -> dict[str, Any]:
-    """每周打卡记录：只列异常日；全正常时退化成一句「无异常」。"""
+    """每周打卡记录：列出异常日与请假/免打卡记录；全正常时退化成一句「无异常」。"""
+    leave_days = list(leave_days or [])
     lines = [
         f"{employee_name}，这是你上周（{_md_range(start, end)}）的打卡记录：",
         "",
     ]
     if absent_days:
         lines.extend(_period_day_lines(absent_days))
+    if leave_days:
+        if absent_days:
+            lines.append("")
+        lines.append("休假/免打卡记录：")
+        lines.extend(_period_day_lines(leave_days))
+    if absent_days or leave_days:
         lines += ["", f"合计：{_md_totals(counts, no_shift=no_shift)}"]
         if counts.get("rest"):
             lines.append("免打卡日不需要补卡。")
-        lines.append("有出入请在飞书补卡，或直接回我说明。")
+        lines.append(
+            "有出入请在飞书补卡，或直接回复「补卡 YYYY-MM-DD」/"
+            "「考勤异议 YYYY-MM-DD」提交补卡或异常申诉。"
+        )
     else:
         lines.append("上周考勤无异常，辛苦了。")
 
@@ -2021,6 +2038,65 @@ def build_attendance_weekly_card(
         title=f"上周打卡记录 · {_md_range(start, end)}",
         elements=elements,
         header_template="turquoise",
+    )
+
+
+def build_attendance_hr_daily_card(
+    *,
+    work_date: str,
+    anomalies: list[dict[str, Any]],
+    summary: dict[str, Any] | None = None,
+    url: str = "",
+) -> dict[str, Any]:
+    """人事部每日考勤异常清单（全部人员当日异常）。"""
+    summary = summary or {}
+    lines: list[str] = []
+    if anomalies:
+        lines.append(f"**{work_date}** 考勤异常共 **{len(anomalies)}** 人：")
+        counts = []
+        for key, label in (
+            ("late_count", "迟到"),
+            ("early_leave_count", "早退"),
+            ("missing_punch_count", "缺卡"),
+            ("absent_count", "旷工"),
+        ):
+            value = int(summary.get(key) or 0)
+            if value:
+                counts.append(f"{label} {value}")
+        if counts:
+            lines.append(" · ".join(counts))
+        lines.append("")
+        for item in anomalies:
+            name = item.get("employee_name") or "员工"
+            dept = item.get("department_name") or "未分配部门"
+            status = item.get("status") or ""
+            detail = item.get("anomaly_detail") or ""
+            times = item.get("times") or ""
+            line = f"- {name}（{dept}）：{status}"
+            if detail and detail != status:
+                line += f" · {detail}"
+            if times:
+                line += f" · {times}"
+            lines.append(line)
+    else:
+        lines.append(f"{work_date} 暂无考勤异常。")
+
+    elements: list[dict[str, Any]] = [_markdown("\n".join(lines))]
+    if url:
+        button = _button(
+            "查看考勤明细",
+            "attendance_hr_daily_notice_view",
+            {},
+            type="primary",
+            url=url,
+            name="attendance_hr_daily_notice_web",
+        )
+        button["width"] = "fill"
+        elements.append(button)
+    return build_card(
+        title=f"考勤异常日报 · {work_date}",
+        elements=elements,
+        header_template="orange",
     )
 
 

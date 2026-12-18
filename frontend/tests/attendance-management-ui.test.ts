@@ -126,7 +126,8 @@ test('考勤状态按排班互斥展示：9 种状态配色与班次/原始结�
   for (const status of [
     '未排班',
     '休息',
-    '待打卡',
+    '待打上班卡',
+    '待打下班卡',
     '正常',
     '迟到',
     '早退',
@@ -138,6 +139,7 @@ test('考勤状态按排班互斥展示：9 种状态配色与班次/原始结�
   }
   assert.match(view, /statusTagType/)
   assert.match(view, /statusTagClass/)
+  assert.match(view, /'待打上班卡'\s*\|\|\s*status === '待打下班卡'|status === '待打上班卡'|status === '待打下班卡'/)
   assert.match(view, /\.status-tag\.status-pending/)
   assert.match(view, /\.status-tag\.status-late/)
   assert.match(view, /--el-tag-bg-color/)
@@ -205,4 +207,26 @@ test('无排班数据时看板展示回退旧口径提示', () => {
   assert.match(view, /dashboard\?\.schedule_fallback/)
   assert.match(view, /排班数据尚未同步/)
   assert.match(view, /schedule_fallback_notice/)
+})
+
+test('考勤通知链接直达明细，员工端提示补卡 / 异常申诉入口', () => {
+  const employeeView = readFileSync(
+    fileURLToPath(new URL('../src/views/employee/EmployeeDashboard.vue', import.meta.url)),
+    'utf8',
+  )
+  const panel = readFileSync(
+    fileURLToPath(
+      new URL('../src/views/employee/components/AttendanceRecordsPanel.vue', import.meta.url),
+    ),
+    'utf8',
+  )
+  assert.match(employeeView, /route\.query\.section === 'attendance'/)
+  assert.match(employeeView, /attendance-records-panel/)
+  assert.match(panel, /route\.query\.start/)
+  assert.match(panel, /route\.query\.end/)
+  assert.match(panel, /补卡 YYYY-MM-DD/)
+  assert.match(panel, /考勤异议 YYYY-MM-DD/)
+  assert.match(view, /route\.query\.date/)
+  assert.match(view, /attendance-detail-section/)
+  assert.match(view, /route\.query\.detail === '1'/)
 })

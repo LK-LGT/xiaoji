@@ -41,6 +41,8 @@ NOTICE_MONTHLY = "monthly"
 NOTICE_RECONCILE = "reconcile"
 NOTICE_REMIND = "remind"
 NOTICE_LOCK = "lock"
+#: 人事部每日考勤异常日报；period_key = 日期 YYYY-MM-DD
+NOTICE_HR_DAILY = "hr_daily"
 
 
 class AttendancePeriodNoticeLog(Base):

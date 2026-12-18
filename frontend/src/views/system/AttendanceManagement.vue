@@ -228,7 +228,7 @@
         >
           <el-table-column prop="employee_name" label="员工" min-width="90" />
           <el-table-column prop="department_name" label="部门" min-width="110" show-overflow-tooltip />
-          <el-table-column label="异常" width="110">
+          <el-table-column label="异常" width="140">
             <template #default="{ row }">
               <el-tag
                 :type="statusTagType(row.status)"
@@ -319,7 +319,7 @@
     </div>
 
     <!-- 明细考勤记录列表 -->
-    <div class="section-card mt16">
+    <div id="attendance-detail-section" class="section-card mt16">
       <div class="section-header">
         <div>
           <h2>考勤明细记录</h2>
@@ -344,7 +344,7 @@
         <el-table-column label="工时" width="90">
           <template #default="{ row }">{{ row.work_hours.toFixed(2) }}h</template>
         </el-table-column>
-        <el-table-column label="状态" width="110">
+        <el-table-column label="状态" width="144">
           <template #default="{ row }">
             <el-tag
               :type="statusTagType(row.status)"
@@ -524,8 +524,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { ArrowRight, Download, Refresh, Search, Setting } from '@element-plus/icons-vue'
+import { useRoute } from 'vue-router'
 import {
   fetchAttendanceManagementDashboard,
   fetchAttendanceRules,
@@ -544,6 +545,7 @@ import {
   type AttendanceRuleType,
 } from '@/api/attendance'
 
+const route = useRoute()
 const loading = ref(false)
 const syncing = ref(false)
 const error = ref('')
@@ -864,7 +866,7 @@ async function submitRules() {
 }
 
 function statusTagClass(status: string) {
-  if (status === '待打卡') return 'status-pending'
+  if (status === '待打上班卡' || status === '待打下班卡' || status === '待打卡') return 'status-pending'
   if (status === '迟到' || status === '早退') return 'status-late'
   return ''
 }
@@ -900,7 +902,19 @@ async function syncAndRefresh() {
   }
 }
 
-onMounted(loadDashboard)
+onMounted(async () => {
+  const queryDate = typeof route.query.date === 'string' ? route.query.date : ''
+  if (/^\d{4}-\d{2}-\d{2}$/.test(queryDate)) {
+    selectedDate.value = queryDate
+  }
+  await loadDashboard()
+  if (route.query.detail === '1') {
+    await nextTick()
+    document
+      .getElementById('attendance-detail-section')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+})
 </script>
 
 <style scoped>
@@ -963,6 +977,9 @@ onMounted(loadDashboard)
 .rate-ok { color: #2f7d5f; font-family: "IBM Plex Mono", "Cascadia Mono", monospace; }
 .rate-warn { color: #b8741f; font-family: "IBM Plex Mono", "Cascadia Mono", monospace; }
 .rate-danger { color: #c0392b; font-family: "IBM Plex Mono", "Cascadia Mono", monospace; font-weight: 600; }
+.status-tag {
+  white-space: nowrap;
+}
 .status-tag.status-pending {
   --el-tag-bg-color: #fff0e0;
   --el-tag-border-color: #f0b27a;

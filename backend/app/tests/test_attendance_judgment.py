@@ -345,12 +345,27 @@ def test_leave_and_pending_and_future():
     assert out[d].expected is False
 
     today = date(2026, 12, 18)
-    pending = judge_day(today, [rec(today, in_time=ts(today, 10, 0), out_time=None, out_result="Todo")], FLEX, today=today)
-    assert pending.status == j.STATUS_PENDING
+    pending_out = judge_day(today, [rec(today, in_time=ts(today, 10, 0), out_time=None, out_result="Todo")], FLEX, today=today)
+    assert pending_out.status == j.STATUS_PENDING_OUT
+
+    pending_in = judge_day(today, [rec(today, in_result="Todo", out_result="Todo", in_time=None, out_time=None)], FLEX, today=today)
+    assert pending_in.status == j.STATUS_PENDING_IN
+
+    no_records = judge_day(today, [], FLEX, today=today)
+    assert no_records.status == j.STATUS_PENDING_IN
 
     future = judge_day(date(2026, 12, 19), [], FLEX, today=today)
-    assert future.status == j.STATUS_PENDING
+    assert future.status == j.STATUS_PENDING_IN
     assert future.expected is False
+
+    # 下班端无需打卡：已打上班卡则按规则正常，不显示待打下班卡
+    waived_out = judge_day(
+        today,
+        [rec(today, in_time=ts(today, 10, 0), in_result="Normal", out_result="NoNeedCheck", out_time=None)],
+        FLEX,
+        today=today,
+    )
+    assert waived_out.status == j.STATUS_NORMAL
 
 
 def test_multi_shift_first_in_last_out_middle_missing():

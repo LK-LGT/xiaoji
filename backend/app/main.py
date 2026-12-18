@@ -741,6 +741,15 @@ def _startup() -> None:
         start_attendance_period_notice()
     except Exception:
         logging.getLogger(__name__).exception("启动考勤周期提醒失败")
+    try:
+        # ★ 人事部每日考勤异常日报（2026-12-18）
+        # ⚠️ 默认关闭（``attendance_hr_daily_notice_enabled``）。
+        from .services.attendance_hr_daily_notice_scheduler import (
+            start as start_attendance_hr_daily_notice,
+        )
+        start_attendance_hr_daily_notice()
+    except Exception:
+        logging.getLogger(__name__).exception("启动考勤异常日报失败")
 
 
 @app.on_event("shutdown")
@@ -851,6 +860,14 @@ def _shutdown() -> None:
         stop_attendance_period_notice()
     except Exception:
         logging.getLogger(__name__).exception("停止考勤周期提醒失败")
+    try:
+        # ★ 人事部每日考勤异常日报（2026-12-18）
+        from .services.attendance_hr_daily_notice_scheduler import (
+            stop as stop_attendance_hr_daily_notice,
+        )
+        stop_attendance_hr_daily_notice()
+    except Exception:
+        logging.getLogger(__name__).exception("停止考勤异常日报失败")
 
 
 # ---------------------------------------------------------------------------

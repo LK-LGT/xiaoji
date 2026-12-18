@@ -701,7 +701,7 @@ def list_attendance_anomaly_notice_logs(
 
 # ── 周期提醒：周卡 / 月卡 / 月度核对（2026-12-14）──────────────
 
-_PERIOD_KEY_RE = r"^(\d{4}-W\d{2}|\d{4}-\d{2})$"
+_PERIOD_KEY_RE = r"^(\d{4}-W\d{2}|\d{4}-\d{2}|\d{4}-\d{2}-\d{2})$"
 
 
 def _parse_period_key(value: str) -> str:
@@ -714,7 +714,26 @@ def _parse_period_key(value: str) -> str:
         month = int(text[5:7])
         if not 1 <= month <= 12:
             raise HTTPException(status_code=400, detail=f"周期格式不正确：{value}")
+    if len(text) == 10:
+        from datetime import date as _date
+
+        try:
+            _date.fromisoformat(text)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"周期格式不正确：{value}") from exc
     return text
+
+
+@router.get("/hr-daily-notice/status")
+def get_attendance_hr_daily_notice_status(
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """人事部每日考勤异常日报调度器状态（HR / 管理员）。"""
+    _require_sync_permission(db, current_user)
+    from ...services.attendance_hr_daily_notice_scheduler import get_scheduler_status
+
+    return {"code": 0, "data": get_scheduler_status()}
 
 
 @router.get("/period-notice/status")
@@ -745,7 +764,7 @@ def list_attendance_period_notice_logs(
 
     filters = []
     if notice_type:
-        if notice_type not in ("weekly", "monthly", "reconcile"):
+        if notice_type not in ("weekly", "monthly", "reconcile", "hr_daily"):
             raise HTTPException(status_code=400, detail=f"未知提醒类型：{notice_type}")
         filters.append(AttendancePeriodNoticeLog.notice_type == notice_type)
     if period_key:
@@ -792,6 +811,11 @@ def list_attendance_period_notice_logs(
                 "lastError": log.last_error,
                 "absentDays": summary.get("absent_days"),
                 "totalDays": summary.get("total_days"),
+                "candidateCount": summary.get("candidate_count"),
+                "late": summary.get("late"),
+                "earlyLeave": summary.get("early_leave"),
+                "missingPunch": summary.get("missing"),
+                "absent": summary.get("absent"),
             }
         )
 

@@ -10,7 +10,7 @@
  * ⚠️ 考勤只作绩效参考，不自动扣分；前端不得据此计算分数。
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { RefreshRight, DataAnalysis } from '@element-plus/icons-vue'
 import {
   ATTENDANCE_ANOMALY_LABELS,
@@ -20,6 +20,7 @@ import {
   type VisibleAttendanceRecord,
 } from '@/api/attendance'
 
+const route = useRoute()
 const router = useRouter()
 
 const loading = ref(false)
@@ -41,7 +42,16 @@ function monthRange(): [string, string] {
   return [start, today]
 }
 
-const dateRange = ref<[string, string]>(monthRange())
+function initialDateRange(): [string, string] {
+  const start = typeof route.query.start === 'string' ? route.query.start : ''
+  const end = typeof route.query.end === 'string' ? route.query.end : ''
+  if (/^\d{4}-\d{2}-\d{2}$/.test(start) && /^\d{4}-\d{2}-\d{2}$/.test(end)) {
+    return [start, end]
+  }
+  return monthRange()
+}
+
+const dateRange = ref<[string, string]>(initialDateRange())
 
 const employeeOptions = computed(() => employees.value)
 const showEmployeeColumn = computed(() => scope.value !== 'self' && employees.value.length > 1)
@@ -176,6 +186,9 @@ onMounted(() => {
         </div>
         <p>{{ rangeHint }}</p>
       </div>
+      <p class="attendance-records-panel__hint">
+        如记录有误，请在飞书直接回复「补卡 YYYY-MM-DD」或「考勤异议 YYYY-MM-DD」提交补卡或异常申诉。
+      </p>
       <div class="attendance-records-panel__filters">
         <el-date-picker
           v-model="dateRange"

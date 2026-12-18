@@ -594,13 +594,71 @@ def test_today_incomplete_punch_is_pending_not_absent(org):
     assert summary["missing_punch_count"] == 0
     assert data["abnormal_employees"] == []
     detail = {row["employee_id"]: row for row in data["records"]}
-    assert detail["E_TODAY0"]["status"] == "待打卡"
+    assert detail["E_TODAY0"]["status"] == "待打上班卡"
     assert detail["E_TODAY0"]["id"] is None
-    assert detail["E_TODAY1"]["status"] == "待打卡"
-    pending = {
-        row["employee_id"] for row in data["drilldowns"]["expected_count"]
+    assert detail["E_TODAY1"]["status"] == "待打下班卡"
+    pending_rows = {
+        row["employee_id"]: row for row in data["drilldowns"]["expected_count"]
     }
-    assert pending == {"E_TODAY0", "E_TODAY1"}
+    assert set(pending_rows) == {"E_TODAY0", "E_TODAY1"}
+    assert pending_rows["E_TODAY0"]["anomaly_detail"] == "待打上班卡"
+    assert pending_rows["E_TODAY1"]["anomaly_detail"] == "待打下班卡"
+
+
+def test_legacy_classifier_splits_pending_and_respects_no_need_checkout():
+    from backend.app.services.attendance_management import (
+        classify_attendance_status,
+        schedule_state,
+    )
+
+    today = date(2026, 12, 18)
+    shift = _shift_day("E1", today)
+
+    no_punch = classify_attendance_status(
+        shift,
+        [_attendance_record("E1", today)],
+        target_date=today,
+        today=today,
+    )
+    assert no_punch == "待打上班卡"
+
+    checked_in = classify_attendance_status(
+        shift,
+        [
+            _attendance_record(
+                "E1",
+                today,
+                in_result="Normal",
+                out_result="Todo",
+                check_in=_epoch_on(today, 9),
+                shift_in=_epoch_on(today, 9),
+                shift_out=_epoch_on(today, 18),
+            )
+        ],
+        target_date=today,
+        today=today,
+    )
+    assert checked_in == "待打下班卡"
+
+    # 下班端无需打卡：沿用原有 NoNeedCheck 规则处理，不强行显示待打下班卡
+    out_waived = classify_attendance_status(
+        shift,
+        [
+            _attendance_record(
+                "E1",
+                today,
+                in_result="Normal",
+                out_result="NoNeedCheck",
+                check_in=_epoch_on(today, 9),
+                shift_in=_epoch_on(today, 9),
+                shift_out=_epoch_on(today, 18),
+            )
+        ],
+        target_date=today,
+        today=today,
+    )
+    assert out_waived == "请假/免打卡"
+    assert schedule_state(shift) == "work"
 
 
 def test_past_day_late_check_in_with_missing_checkout_is_late(client, org):

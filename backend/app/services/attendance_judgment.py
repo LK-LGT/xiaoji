@@ -29,7 +29,10 @@ UTC8 = timezone(timedelta(hours=8))
 # 状态常量（与 attendance_management 现有中文状态保持一致）
 STATUS_UNSCHEDULED = "未排班"
 STATUS_REST = "休息"
-STATUS_PENDING = "待打卡"
+STATUS_PENDING_IN = "待打上班卡"
+STATUS_PENDING_OUT = "待打下班卡"
+# 兼容旧引用：不再作为统一展示文案
+STATUS_PENDING = STATUS_PENDING_IN
 STATUS_NORMAL = "正常"
 STATUS_LATE = "迟到"
 STATUS_EARLY = "早退"
@@ -276,7 +279,7 @@ def _judge_one(
         if day >= today:
             return DayJudgment(
                 work_date=day,
-                status=STATUS_PENDING,
+                status=STATUS_PENDING_IN,
                 expected=True,
                 actual=False,
                 work_hours=0.0,
@@ -362,7 +365,7 @@ def _judge_one(
     if pending:
         return DayJudgment(
             work_date=day,
-            status=STATUS_PENDING,
+            status=STATUS_PENDING_OUT if in_present else STATUS_PENDING_IN,
             raw_anomaly_types=raw_types,
             work_hours=round(work_hours, 4),
             expected=True,

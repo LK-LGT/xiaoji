@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -24,10 +24,16 @@ from sqlalchemy.orm import Session
 from ..core.config import settings
 from ..domain.attendance_period_models import (
     NOTICE_RECONCILE,
+    AttendanceMonthDispute,
     AttendanceMonthReconcile,
     AttendancePeriodNoticeLog,
 )
 from ..domain.models import AttendanceRecord, Department, Employee
+from ..domain.workday_models import (
+    RULE_STATUS_ENABLED,
+    RULE_TYPE_LEAVE,
+    WorkdayRule,
+)
 from .access_control import _department_descendants
 from .attendance_anomaly_notice import format_shift_time
 from .feishu_card import (
@@ -158,6 +164,11 @@ class EmployeePeriod:
         return tuple(day for day in self.days if day.abnormal)
 
     @property
+    def leave_days(self) -> tuple[DayStatus, ...]:
+        """请假 / 免打卡记录（只用于核对展示，不计异常）。"""
+        return tuple(day for day in self.days if day.kind in ("leave", "exempt"))
+
+    @property
     def counts(self) -> dict[str, int]:
         counts: dict[str, int] = defaultdict(int)
         for day in self.days:
@@ -170,6 +181,8 @@ class EmployeePeriod:
         counts.setdefault("early_leave", 0)
         counts.setdefault("missing", 0)
         counts.setdefault("absent", len(self.absent_days))
+        counts.setdefault("leave", 0)
+        counts.setdefault("exempt", 0)
         counts["total_days"] = len(self.days)
         return dict(counts)
 
@@ -373,9 +386,12 @@ def _engine_day_status(
     elif status == "休息":
         kind = "rest"
         label = "休息（免打卡）"
-    elif status == "待打卡":
+    elif status in ("待打卡", "待打上班卡"):
         kind = "none"
-        label = "待打卡"
+        label = "待打上班卡"
+    elif status == "待打下班卡":
+        kind = "none"
+        label = "待打下班卡"
     else:
         kind = "none"
         label = status or "未排班"
@@ -430,6 +446,50 @@ def _configured_employee_days(
     return tuple(days)
 
 
+def _leave_descriptions(
+    db: Session, employee_id: str, start: date, end: date
+) -> dict[date, str]:
+    """员工区间内生效的请假类型文案（WorkdayRule LEAVE 最新版本）。"""
+    rows = list(
+        db.execute(
+            select(WorkdayRule).where(
+                WorkdayRule.employee_id == employee_id,
+                WorkdayRule.rule_type == RULE_TYPE_LEAVE,
+                WorkdayRule.status == RULE_STATUS_ENABLED,
+                WorkdayRule.rule_date >= start,
+                WorkdayRule.rule_date <= end,
+            )
+        ).scalars()
+    )
+    latest: dict[date, WorkdayRule] = {}
+    for row in rows:
+        current = latest.get(row.rule_date)
+        if current is None or (row.version_no or 0) >= (current.version_no or 0):
+            latest[row.rule_date] = row
+    result: dict[date, str] = {}
+    for day, row in latest.items():
+        desc = (row.description or "").strip()
+        if desc:
+            result[day] = desc
+    return result
+
+
+def _with_leave_labels(db: Session, period: EmployeePeriod) -> EmployeePeriod:
+    descs = _leave_descriptions(
+        db, period.employee.id, period.start, period.end
+    )
+    if not descs:
+        return period
+    days: list[DayStatus] = []
+    for day in period.days:
+        desc = descs.get(day.work_date)
+        if desc and (day.kind in ("leave", "exempt") or "免打卡" in day.label):
+            days.append(replace(day, kind="leave", label=desc))
+        else:
+            days.append(day)
+    return replace(period, days=tuple(days))
+
+
 def build_employee_period(
     db: Session,
     employee: Employee,
@@ -470,12 +530,15 @@ def build_employee_period(
                 cursor = date(cursor.year, cursor.month + 1, 1)
         if not employees_missing_schedule(db, [employee.id], months):
             days = _configured_employee_days(db, employee, start, end, grouped)
-            return EmployeePeriod(
-                employee=employee,
-                start=start,
-                end=end,
-                no_shift=False,
-                days=days,
+            return _with_leave_labels(
+                db,
+                EmployeePeriod(
+                    employee=employee,
+                    start=start,
+                    end=end,
+                    no_shift=False,
+                    days=days,
+                ),
             )
         # 区间内有月份缺排班数据：回退旧口径（含旧的无排班部门名单）。
         no_shift = str(employee.department_id or "") in no_shift_department_ids(
@@ -485,12 +548,15 @@ def build_employee_period(
     days = tuple(
         _day_status(day, grouped[day], no_shift=no_shift) for day in sorted(grouped)
     )
-    return EmployeePeriod(
-        employee=employee,
-        start=start,
-        end=end,
-        no_shift=no_shift,
-        days=days,
+    return _with_leave_labels(
+        db,
+        EmployeePeriod(
+            employee=employee,
+            start=start,
+            end=end,
+            no_shift=no_shift,
+            days=days,
+        ),
     )
 
 
@@ -584,9 +650,12 @@ def _period_web_base_url() -> str:
     )
 
 
-def _web_url(web_base_url: str) -> str:
+def _web_url(web_base_url: str, *, attendance_detail: bool = False) -> str:
     base = (web_base_url or "").strip().rstrip("/")
-    return f"{base}/employee/dashboard" if base else ""
+    if not base:
+        return ""
+    suffix = "/employee/dashboard?section=attendance" if attendance_detail else "/employee/dashboard"
+    return f"{base}{suffix}"
 
 
 def _period_label(start: date) -> str:
@@ -629,7 +698,13 @@ def _build_period_card(
         absent_days=period.absent_days,
         counts=period.counts,
         no_shift=period.no_shift,
-        url=url,
+        url=(
+            f"{_web_url(web_base_url, attendance_detail=True)}"
+            f"&start={period.start.isoformat()}&end={period.end.isoformat()}"
+            if _web_url(web_base_url, attendance_detail=True)
+            else ""
+        ),
+        leave_days=period.leave_days,
     )
 
 
@@ -642,6 +717,8 @@ def _summary(period: EmployeePeriod) -> dict[str, Any]:
         "early_leave": counts.get("early_leave", 0),
         "missing": counts.get("missing", 0),
         "rest": counts.get("rest", 0),
+        "leave": counts.get("leave", 0),
+        "exempt": counts.get("exempt", 0),
         "no_shift": period.no_shift,
     }
 
@@ -686,6 +763,20 @@ def _ensure_reconcile_row(
         row.card_message_id = message_id
 
 
+def _disputed_dates(
+    db: Session, employee_id: str, start: date, end: date
+) -> set[date]:
+    """员工区间内已申诉/已处理的异常日期，不再重复提醒。"""
+    rows = db.execute(
+        select(AttendanceMonthDispute.work_date).where(
+            AttendanceMonthDispute.employee_id == employee_id,
+            AttendanceMonthDispute.work_date >= start,
+            AttendanceMonthDispute.work_date <= end,
+        )
+    ).scalars()
+    return {row for row in rows if row is not None}
+
+
 def notify_period(
     db: Session,
     notice_type: str,
@@ -720,6 +811,17 @@ def notify_period(
 
     for period in periods:
         employee = period.employee
+        if notice_type == WEEKLY:
+            disputed = _disputed_dates(db, employee.id, start, end)
+            if disputed:
+                period = replace(
+                    period,
+                    days=tuple(
+                        day
+                        for day in period.days
+                        if day.work_date not in disputed
+                    ),
+                )
         if not employee.feishu_open_id:
             result["skipped_no_open_id"] += 1
             continue
