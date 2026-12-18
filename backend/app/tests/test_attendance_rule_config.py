@@ -477,3 +477,49 @@ def test_fallback_to_legacy_when_schedule_data_missing(org):
         "E_OPS", DAY, DAY
     )
     assert summary.anomaly_counts == {"late": 1}
+
+
+def test_position_exempt_hosts_need_no_punch(org):
+    """岗位=主播免打卡（全局，不依赖部门绑定）；同部门其它岗位不受影响。"""
+    payload = {
+        "rules": [
+            *DEFAULT_PAYLOAD["rules"],
+            {
+                "rule_key": "exempt_positions",
+                "rule_name": "岗位免打卡",
+                "rule_type": "exempt",
+                "config": {"positions": ["主播"]},
+                "enabled": True,
+                "sort_order": 9,
+                "departments": [],
+            },
+        ]
+    }
+    config.replace_rules(org, payload, operator_id="E_HR")
+    org.add(Employee(id="E_HOST", name="主播小王", position="主播", department_id="D_OTHER"))
+    org.flush()
+    org.add(
+        EmployeeShiftDay(employee_id="E_HOST", work_date=DAY, shift_id="S", is_workday=True)
+    )
+    # 主播当天没有任何打卡
+    org.commit()
+
+    rule = config.resolve_employee_rule(
+        org.get(Employee, "E_HOST"), "D_OTHER", config.load_rule_book(org)
+    )
+    assert rule.rule_type == judgment.RULE_EXEMPT
+
+    data = attendance_management.build_management_dashboard(org, DAY)
+    record = next(r for r in data["records"] if r["employee_id"] == "E_HOST")
+    assert record["status"] == "免打卡"
+    assert record["anomaly_types"] == []
+    expected_ids = {r["employee_id"] for r in data["drilldowns"]["expected_count"]}
+    actual_ids = {r["employee_id"] for r in data["drilldowns"]["actual_count"]}
+    assert "E_HOST" in expected_ids
+    assert "E_HOST" in actual_ids
+    assert all(r["employee_id"] != "E_HOST" for r in data["abnormal_employees"])
+
+    summary = attendance_stats.AttendanceStatisticsService(org).summarize(
+        "E_HOST", DAY, DAY
+    )
+    assert summary.anomaly_counts == {}

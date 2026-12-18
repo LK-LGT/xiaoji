@@ -60,6 +60,7 @@ class RuleBook:
     departments: dict[str, Department] = field(default_factory=dict)
     bindings_by_department: dict[str, RuleBinding] = field(default_factory=dict)
     all_bindings: list[RuleBinding] = field(default_factory=list)
+    exempt_positions: set[str] = field(default_factory=set)
 
     def is_configured_department(self, department_id: str | None) -> bool:
         if not department_id:
@@ -131,6 +132,23 @@ def validate_config(rule_type: str, config: Any) -> dict[str, Any]:
     if not isinstance(config, dict):
         raise RuleConfigError("规则配置必须是对象")
     cleaned: dict[str, Any] = {}
+
+    if rule_type == judgment.RULE_EXEMPT:
+        cleaned_exempt: dict[str, Any] = {}
+        positions = config.get("positions")
+        if positions is not None:
+            if not isinstance(positions, list):
+                raise RuleConfigError("positions 必须是岗位名称数组")
+            normalized_positions: list[str] = []
+            for raw_position in positions:
+                if not isinstance(raw_position, str) or not raw_position.strip():
+                    raise RuleConfigError("positions 中存在空岗位名称")
+                value = raw_position.strip()
+                if value not in normalized_positions:
+                    normalized_positions.append(value)
+            if normalized_positions:
+                cleaned_exempt["positions"] = normalized_positions
+        return cleaned_exempt
 
     if rule_type == judgment.RULE_HOURS_ONLY:
         if config:
@@ -247,6 +265,12 @@ def _effective_rule_from_binding(
             rule_type=judgment.RULE_MONTHLY_BUFFER,
             late_buffer=_parse_late_buffer(config.get("late_buffer")),
         )
+    if rule_type == judgment.RULE_EXEMPT:
+        return EffectiveRule(
+            rule_key=binding.rule_key,
+            rule_type=judgment.RULE_EXEMPT,
+            leader_exempt=True,
+        )
     return EffectiveRule(
         rule_key=binding.rule_key,
         rule_type=judgment.RULE_HOURS_ONLY,
@@ -259,6 +283,13 @@ def resolve_employee_rule(
     book: RuleBook,
 ) -> EffectiveRule:
     """解析员工生效规则（未命中任何绑定 → legacy）。"""
+    position = str(getattr(employee, "position", "") or "").strip()
+    if position and position in book.exempt_positions:
+        return EffectiveRule(
+            rule_key="position_exempt",
+            rule_type=judgment.RULE_EXEMPT,
+            leader_exempt=False,
+        )
     binding = book._find_binding_department(department_id) if department_id else None
     if binding is None:
         return EffectiveRule(rule_type=judgment.RULE_LEGACY)
@@ -308,10 +339,20 @@ def load_rule_book(db: Session) -> RuleBook:
                     leader_exempt=bool(row.leader_exempt),
                 )
             )
+    exempt_positions: set[str] = set()
+    for rule in rules:
+        if rule.rule_type != judgment.RULE_EXEMPT:
+            continue
+        raw_positions = (rule.config or {}).get("positions") or []
+        if isinstance(raw_positions, list):
+            for raw_position in raw_positions:
+                if isinstance(raw_position, str) and raw_position.strip():
+                    exempt_positions.add(raw_position.strip())
     return RuleBook(
         departments=departments,
         bindings_by_department={b.department_id: b for b in bindings},
         all_bindings=bindings,
+        exempt_positions=exempt_positions,
     )
 
 

@@ -803,6 +803,7 @@ export interface AttendanceDepartmentRuleItem {
     required_minutes?: number
     late_buffer?: AttendanceLateBuffer
     leader_late_buffer?: AttendanceLateBuffer
+    positions?: string[]
     [key: string]: unknown
   }
   enabled: boolean

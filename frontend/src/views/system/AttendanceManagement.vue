@@ -489,6 +489,15 @@
               <label>次数 <el-input v-model.number="rule.config.leader_late_buffer!.max_count" type="number" style="width: 70px" /></label>
               <label>分钟 <el-input v-model.number="rule.config.leader_late_buffer!.max_minutes" type="number" style="width: 70px" /></label>
             </template>
+            <label v-if="rule.rule_type === 'exempt'">
+              免打卡岗位（全局，逗号分隔，留空表示免打卡整个绑定部门）
+              <el-input
+                :model-value="(rule.config.positions || []).join(', ')"
+                placeholder="主播"
+                style="width: 220px"
+                @update:model-value="(value: string) => setExemptPositions(rule, value)"
+              />
+            </label>
           </div>
           <div class="rule-bindings">
             <div v-for="(binding, bi) in rule.departments" :key="bi" class="binding-row">
@@ -792,6 +801,13 @@ function toRuleDraft(rule: AttendanceDepartmentRuleItem): RuleDraft {
   }
 }
 
+function setExemptPositions(rule: RuleDraft, value: string) {
+  rule.config.positions = value
+    .split(/[,，]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
 function toRulePayload(rule: RuleDraft): AttendanceDepartmentRuleItem {
   const config: Record<string, unknown> = {}
   if (rule.rule_type === 'flex_time' || rule.rule_type === 'fixed_time') {
@@ -807,6 +823,11 @@ function toRulePayload(rule: RuleDraft): AttendanceDepartmentRuleItem {
   }
   if (rule.use_leader_buffer && rule.rule_type === 'flex_time') {
     config.leader_late_buffer = rule.config.leader_late_buffer
+  }
+  if (rule.rule_type === 'exempt') {
+    config.positions = (rule.config.positions || [])
+      .map((item) => String(item).trim())
+      .filter(Boolean)
   }
   return {
     rule_key: rule.rule_key,

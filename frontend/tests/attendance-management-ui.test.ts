@@ -230,3 +230,10 @@ test('考勤通知链接直达明细，员工端提示补卡 / 异常申诉入�
   assert.match(view, /attendance-detail-section/)
   assert.match(view, /route\.query\.detail === '1'/)
 })
+
+test('考勤规则支持全局岗位免打卡（主播不要求打卡）', () => {
+  assert.match(api, /positions\?: string\[\]/)
+  assert.match(view, /免打卡岗位/)
+  assert.match(view, /setExemptPositions/)
+  assert.match(view, /config\.positions/)
+})
