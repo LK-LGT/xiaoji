@@ -53,43 +53,91 @@
 
     <!-- 指标卡片 -->
     <div class="metric-grid">
-      <div class="metric primary">
-        <span>出勤率</span>
+      <div
+        class="metric primary clickable"
+        role="button"
+        tabindex="0"
+        @click="openDrilldown('attendance_rate')"
+        @keydown.enter="openDrilldown('attendance_rate')"
+      >
+        <span class="metric-label">出勤率<el-icon class="metric-arrow"><ArrowRight /></el-icon></span>
         <strong>{{ rateText }}</strong>
         <small>实际出勤 / 应出勤</small>
       </div>
-      <div class="metric danger">
-        <span>缺勤率</span>
+      <div
+        class="metric danger clickable"
+        role="button"
+        tabindex="0"
+        @click="openDrilldown('absence_rate')"
+        @keydown.enter="openDrilldown('absence_rate')"
+      >
+        <span class="metric-label">缺勤率<el-icon class="metric-arrow"><ArrowRight /></el-icon></span>
         <strong>{{ absenceRateText }}</strong>
         <small>缺勤 / 应出勤（应出勤但无任何打卡）</small>
       </div>
-      <div class="metric">
-        <span>应出勤人数</span>
+      <div
+        class="metric clickable"
+        role="button"
+        tabindex="0"
+        @click="openDrilldown('expected_count')"
+        @keydown.enter="openDrilldown('expected_count')"
+      >
+        <span class="metric-label">应出勤人数<el-icon class="metric-arrow"><ArrowRight /></el-icon></span>
         <strong>{{ summary.expected_count }}</strong>
         <small>当日有排班 / 非休息记录的在职员工</small>
       </div>
-      <div class="metric success">
-        <span>实际出勤人数</span>
+      <div
+        class="metric success clickable"
+        role="button"
+        tabindex="0"
+        @click="openDrilldown('actual_count')"
+        @keydown.enter="openDrilldown('actual_count')"
+      >
+        <span class="metric-label">实际出勤人数<el-icon class="metric-arrow"><ArrowRight /></el-icon></span>
         <strong>{{ summary.actual_count }}</strong>
         <small>当日有实际打卡时间</small>
       </div>
-      <div class="metric warning">
-        <span>迟到</span>
+      <div
+        class="metric warning clickable"
+        role="button"
+        tabindex="0"
+        @click="openDrilldown('late_count')"
+        @keydown.enter="openDrilldown('late_count')"
+      >
+        <span class="metric-label">迟到<el-icon class="metric-arrow"><ArrowRight /></el-icon></span>
         <strong>{{ summary.late_count }}</strong>
         <small>沿用考勤同步异常归类</small>
       </div>
-      <div class="metric warning">
-        <span>早退</span>
+      <div
+        class="metric warning clickable"
+        role="button"
+        tabindex="0"
+        @click="openDrilldown('early_leave_count')"
+        @keydown.enter="openDrilldown('early_leave_count')"
+      >
+        <span class="metric-label">早退<el-icon class="metric-arrow"><ArrowRight /></el-icon></span>
         <strong>{{ summary.early_leave_count }}</strong>
         <small>沿用考勤同步异常归类</small>
       </div>
-      <div class="metric danger">
-        <span>旷工</span>
+      <div
+        class="metric danger clickable"
+        role="button"
+        tabindex="0"
+        @click="openDrilldown('absent_count')"
+        @keydown.enter="openDrilldown('absent_count')"
+      >
+        <span class="metric-label">旷工<el-icon class="metric-arrow"><ArrowRight /></el-icon></span>
         <strong>{{ summary.absent_count }}</strong>
         <small>应出勤但上下班均无打卡</small>
       </div>
-      <div class="metric danger">
-        <span>缺卡</span>
+      <div
+        class="metric danger clickable"
+        role="button"
+        tabindex="0"
+        @click="openDrilldown('missing_punch_count')"
+        @keydown.enter="openDrilldown('missing_punch_count')"
+      >
+        <span class="metric-label">缺卡<el-icon class="metric-arrow"><ArrowRight /></el-icon></span>
         <strong>{{ summary.missing_punch_count }}</strong>
         <small>缺少上班 / 下班打卡</small>
       </div>
@@ -257,6 +305,12 @@
         <el-table-column prop="work_date" label="日期" width="110" />
         <el-table-column prop="employee_name" label="员工" min-width="100" />
         <el-table-column prop="department_name" label="部门" min-width="120" />
+        <el-table-column label="班次" width="110">
+          <template #default="{ row }">
+            <span v-if="row.shift_time">{{ row.shift_time }}</span>
+            <span v-else class="muted-text">未排班</span>
+          </template>
+        </el-table-column>
         <el-table-column label="上班打卡" width="100">
           <template #default="{ row }">{{ formatTime(row.check_in_time) }}</template>
         </el-table-column>
@@ -278,18 +332,90 @@
         </el-table-column>
       </el-table>
     </div>
+
+    <!-- 指标卡片下钻名单抽屉 -->
+    <el-drawer
+      v-model="drilldownVisible"
+      :title="drilldownTitle"
+      size="72%"
+      destroy-on-close
+    >
+      <div class="drilldown-toolbar">
+        <el-input
+          v-model="drilldownKeyword"
+          placeholder="搜索姓名"
+          clearable
+          :prefix-icon="Search"
+          style="width: 200px"
+        />
+        <el-select
+          v-model="drilldownDepartment"
+          placeholder="全部部门"
+          clearable
+          style="width: 180px"
+        >
+          <el-option
+            v-for="name in drilldownDepartments"
+            :key="name"
+            :label="name"
+            :value="name"
+          />
+        </el-select>
+        <span class="drilldown-summary">
+          {{ drilldownMetricLabel }} {{ drilldownBaseRows.length }} 人
+          <template v-if="drilldownRows.length !== drilldownBaseRows.length">
+            （筛选后 {{ drilldownRows.length }} 人）
+          </template>
+        </span>
+        <el-button
+          type="primary"
+          plain
+          :icon="Download"
+          :disabled="!drilldownRows.length"
+          @click="exportDrilldown"
+        >导出名单</el-button>
+      </div>
+      <el-table
+        :data="drilldownRows"
+        stripe
+        size="small"
+        class="mt16 mgmt-table"
+        empty-text="暂无相关记录"
+      >
+        <el-table-column prop="employee_name" label="姓名" width="100" />
+        <el-table-column prop="department_name" label="部门" min-width="120" show-overflow-tooltip />
+        <el-table-column label="岗位" min-width="120" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.position || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="班次时间" width="120">
+          <template #default="{ row }">
+            <span v-if="row.shift_time">{{ row.shift_time }}</span>
+            <span v-else class="muted-text">未排班</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="上班打卡" width="100">
+          <template #default="{ row }">{{ formatTime(row.check_in_time) }}</template>
+        </el-table-column>
+        <el-table-column label="下班打卡" width="100">
+          <template #default="{ row }">{{ formatTime(row.check_out_time) }}</template>
+        </el-table-column>
+        <el-table-column prop="anomaly_detail" label="异常说明" min-width="160" show-overflow-tooltip />
+      </el-table>
+    </el-drawer>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Refresh } from '@element-plus/icons-vue'
+import { ArrowRight, Download, Refresh, Search } from '@element-plus/icons-vue'
 import {
   fetchAttendanceManagementDashboard,
   triggerAttendanceSync,
   type AttendanceAbnormalEmployee,
   type AttendanceDepartmentAttendanceStat,
   type AttendanceDepartmentStat,
+  type AttendanceDrilldownMetric,
+  type AttendanceDrilldownRow,
   type AttendanceManagementDashboard,
   type AttendanceRankingItem,
 } from '@/api/attendance'
@@ -333,6 +459,81 @@ const ranking = computed<AttendanceRankingItem[]>(
   () => dashboard.value?.work_hours_ranking ?? [],
 )
 const records = computed(() => dashboard.value?.records ?? [])
+
+const DRILLDOWN_LABELS: Record<AttendanceDrilldownMetric, string> = {
+  attendance_rate: '出勤率',
+  absence_rate: '缺勤率',
+  expected_count: '应出勤人数',
+  actual_count: '实际出勤人数',
+  late_count: '迟到',
+  early_leave_count: '早退',
+  absent_count: '旷工',
+  missing_punch_count: '缺卡',
+}
+
+const drilldownVisible = ref(false)
+const drilldownMetric = ref<AttendanceDrilldownMetric | null>(null)
+const drilldownKeyword = ref('')
+const drilldownDepartment = ref('')
+
+const drilldownMetricLabel = computed(() =>
+  drilldownMetric.value ? DRILLDOWN_LABELS[drilldownMetric.value] : '',
+)
+const drilldownBaseRows = computed<AttendanceDrilldownRow[]>(() => {
+  if (!drilldownMetric.value) return []
+  return dashboard.value?.drilldowns?.[drilldownMetric.value] ?? []
+})
+const drilldownTitle = computed(
+  () => `${drilldownMetricLabel.value}名单 · ${selectedDate.value}`,
+)
+const drilldownDepartments = computed(() =>
+  Array.from(new Set(drilldownBaseRows.value.map((row) => row.department_name))),
+)
+const drilldownRows = computed<AttendanceDrilldownRow[]>(() => {
+  const keyword = drilldownKeyword.value.trim().toLowerCase()
+  const dept = drilldownDepartment.value
+  return drilldownBaseRows.value.filter((row) => {
+    if (dept && row.department_name !== dept) return false
+    if (keyword && !row.employee_name.toLowerCase().includes(keyword)) return false
+    return true
+  })
+})
+
+function openDrilldown(metric: AttendanceDrilldownMetric) {
+  drilldownMetric.value = metric
+  drilldownKeyword.value = ''
+  drilldownDepartment.value = ''
+  drilldownVisible.value = true
+}
+
+function escapeCsvCell(value: string) {
+  return `"${value.replace(/"/g, '""')}"`
+}
+
+function exportDrilldown() {
+  const header = ['姓名', '部门', '岗位', '班次时间', '上班打卡时间', '下班打卡时间', '异常说明']
+  const lines = drilldownRows.value.map((row) =>
+    [
+      row.employee_name,
+      row.department_name,
+      row.position || '',
+      row.shift_time || '未排班',
+      formatTime(row.check_in_time),
+      formatTime(row.check_out_time),
+      row.anomaly_detail,
+    ]
+      .map((cell) => escapeCsvCell(String(cell)))
+      .join(','),
+  )
+  const csv = `\ufeff${header.map(escapeCsvCell).join(',')}\n${lines.join('\n')}`
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${drilldownMetricLabel.value}名单-${selectedDate.value}.csv`
+  link.click()
+  URL.revokeObjectURL(url)
+}
 
 const rateText = computed(() => formatRate(summary.value.attendance_rate))
 const absenceRateText = computed(() => formatRate(summary.value.absence_rate))
@@ -432,6 +633,46 @@ onMounted(loadDashboard)
 }
 .mgmt-table :deep(.el-table__header .cell) {
   font-size: 13px;
+  font-weight: 600;
+}
+.metric.clickable {
+  position: relative;
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.metric.clickable:hover,
+.metric.clickable:focus-visible {
+  transform: translateY(-2px);
+  border-color: #4d8fb2;
+  box-shadow: 0 8px 20px rgba(77, 143, 178, 0.18);
+  outline: none;
+}
+.metric-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.metric-arrow {
+  color: var(--muted);
+  font-size: 13px;
+  opacity: 0.65;
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+.metric.clickable:hover .metric-arrow {
+  opacity: 1;
+  transform: translateX(2px);
+}
+.drilldown-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.drilldown-summary {
+  margin-left: auto;
+  color: var(--ink);
+  font-size: 14px;
   font-weight: 600;
 }
 .rate-ok { color: #2f7d5f; font-family: "IBM Plex Mono", "Cascadia Mono", monospace; }

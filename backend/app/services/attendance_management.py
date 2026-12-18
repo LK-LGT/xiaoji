@@ -33,6 +33,7 @@ from ..domain.models import (
     Employee,
     EmployeeDepartment,
 )
+from .attendance_anomaly_notice import format_shift_time
 
 UNASSIGNED_DEPARTMENT_NAME = "未分配部门"
 
@@ -80,6 +81,15 @@ def record_work_hours(record: AttendanceRecord) -> float:
     return seconds / 3600
 
 
+def record_shift_time(record: AttendanceRecord) -> str | None:
+    """班次时间段文案（如 ``09:00-18:00``）；无排班或起止任一时段缺失返回 None。"""
+    start = format_shift_time(record.check_in_shift_time)
+    end = format_shift_time(record.check_out_shift_time)
+    if start and end:
+        return f"{start}-{end}"
+    return None
+
+
 def record_status(record: AttendanceRecord) -> str:
     """明细行状态标签。"""
     if is_rest_record(record):
@@ -91,6 +101,84 @@ def record_status(record: AttendanceRecord) -> str:
     anomalies = set(record.anomaly_types or [])
     labels = [label for key, label in _STATUS_ANOMALY_LABELS if key in anomalies]
     return "、".join(labels) if labels else "正常"
+
+
+def _minutes_between(start: int | None, end: int | None) -> int | None:
+    if start is None or end is None:
+        return None
+    return max(0, int(end - start) // 60)
+
+
+def record_anomaly_detail(record: AttendanceRecord) -> list[str]:
+    """单条记录的异常说明（与 attendance_period_notice._scheduled_labels 同口径）。"""
+    present = set(record.anomaly_types or [])
+    labels: list[str] = []
+    if "late" in present:
+        late = _minutes_between(record.check_in_shift_time, record.check_in_time)
+        labels.append(f"迟到 {late} 分钟" if late else "迟到")
+    if "early_leave" in present:
+        early = _minutes_between(record.check_out_time, record.check_out_shift_time)
+        labels.append(f"早退 {early} 分钟" if early else "早退")
+    if "missing_punch" in present:
+        bad_in = record.check_in_result == "Lack"
+        bad_out = record.check_out_result == "Lack"
+        if bad_in and bad_out:
+            labels.append("缺上下班卡")
+        elif bad_in:
+            labels.append("缺上班卡")
+        elif bad_out:
+            labels.append("缺下班卡")
+        else:
+            labels.append("缺卡")
+    return labels
+
+
+def _drilldown_row(
+    employee: Employee,
+    dept_id: str | None,
+    dept_name_fn,
+    work_records: list[AttendanceRecord],
+) -> dict[str, Any]:
+    shifts = list(
+        dict.fromkeys(
+            value
+            for value in (record_shift_time(row) for row in work_records)
+            if value
+        )
+    )
+    check_in_time = next(
+        (row.check_in_time for row in work_records if row.check_in_time is not None),
+        None,
+    )
+    check_out_time = next(
+        (
+            row.check_out_time
+            for row in reversed(work_records)
+            if row.check_out_time is not None
+        ),
+        None,
+    )
+    labels: list[str] = []
+    for row in work_records:
+        for label in record_anomaly_detail(row):
+            if label not in labels:
+                labels.append(label)
+    if not any(has_punch(row) for row in work_records):
+        # 应出勤但上下班均无打卡：明细状态与卡片口径统一为「旷工」
+        labels = ["旷工"]
+    elif not labels:
+        labels = ["正常"]
+    return {
+        "employee_id": employee.id,
+        "employee_name": employee.name,
+        "department_id": dept_id,
+        "department_name": dept_name_fn(dept_id),
+        "position": employee.position or "",
+        "shift_time": "、".join(shifts) if shifts else None,
+        "check_in_time": check_in_time,
+        "check_out_time": check_out_time,
+        "anomaly_detail": "、".join(labels),
+    }
 
 
 def _employee_department_map(db: Session) -> dict[str, str]:
@@ -178,6 +266,7 @@ def build_management_dashboard(
     early_ids: set[str] = set()
     missing_ids: set[str] = set()
     hours_by_employee: dict[str, float] = defaultdict(float)
+    work_records_by_employee: dict[str, list[AttendanceRecord]] = {}
 
     for employee_id in employee_ids:
         records = records_by_employee.get(employee_id, [])
@@ -205,6 +294,7 @@ def build_management_dashboard(
         hours_by_employee[employee_id] = sum(
             record_work_hours(row) for row in work_records
         )
+        work_records_by_employee[employee_id] = work_records
 
     expected_count = len(expected_ids)
     actual_count = len(actual_ids)
@@ -361,6 +451,7 @@ def build_management_dashboard(
                     "work_date": row.work_date.isoformat(),
                     "shift_seq": row.shift_seq,
                     "task_shift_type": row.task_shift_type,
+                    "shift_time": record_shift_time(row),
                     "check_in_result": row.check_in_result,
                     "check_out_result": row.check_out_result,
                     "check_in_time": row.check_in_time,
@@ -373,6 +464,30 @@ def build_management_dashboard(
                     "status": record_status(row),
                 }
             )
+
+    def drilldown_rows(ids: set[str]) -> list[dict[str, Any]]:
+        rows = [
+            _drilldown_row(
+                employee_by_id[employee_id],
+                employee_department.get(employee_id),
+                dept_name,
+                work_records_by_employee.get(employee_id, []),
+            )
+            for employee_id in ids
+        ]
+        rows.sort(key=lambda row: (row["department_name"], row["employee_name"]))
+        return rows
+
+    drilldowns = {
+        "attendance_rate": drilldown_rows(actual_ids),
+        "absence_rate": drilldown_rows(absent_ids),
+        "expected_count": drilldown_rows(expected_ids),
+        "actual_count": drilldown_rows(actual_ids),
+        "late_count": drilldown_rows(late_ids),
+        "early_leave_count": drilldown_rows(early_ids),
+        "absent_count": drilldown_rows(absent_ids),
+        "missing_punch_count": drilldown_rows(missing_ids),
+    }
 
     return {
         "date": target_date.isoformat(),
@@ -397,5 +512,6 @@ def build_management_dashboard(
         "abnormal_employees": abnormal_employees,
         "work_hours_ranking": work_hours_ranking,
         "records": records,
+        "drilldowns": drilldowns,
         "disclaimer": "考勤数据只作参考，不参与算分",
     }

@@ -314,6 +314,8 @@ export interface VisibleAttendanceRecord {
   work_date: string
   shift_seq: number
   task_shift_type: number
+  /** 班次时间段，如 `09:00-18:00`；无排班/未配置为 null */
+  shift_time: string | null
   check_in_result: string | null
   check_out_result: string | null
   check_in_time: number | null
@@ -685,6 +687,8 @@ export interface AttendanceManagementRecord {
   work_date: string
   shift_seq: number
   task_shift_type: number
+  /** 班次时间段，如 `09:00-18:00`；无排班/未配置为 null */
+  shift_time: string | null
   check_in_result: string | null
   check_out_result: string | null
   check_in_time: number | null
@@ -696,6 +700,30 @@ export interface AttendanceManagementRecord {
   work_hours: number
   status: string
 }
+
+/** 指标卡片下钻名单行。 */
+export interface AttendanceDrilldownRow {
+  employee_id: string
+  employee_name: string
+  department_id: string | null
+  department_name: string
+  position: string
+  shift_time: string | null
+  check_in_time: number | null
+  check_out_time: number | null
+  anomaly_detail: string
+}
+
+/** 指标卡片下钻指标 key（与 summary 字段一致）。 */
+export type AttendanceDrilldownMetric =
+  | 'attendance_rate'
+  | 'absence_rate'
+  | 'expected_count'
+  | 'actual_count'
+  | 'late_count'
+  | 'early_leave_count'
+  | 'absent_count'
+  | 'missing_punch_count'
 
 /** 【考勤管理】看板响应。 */
 export interface AttendanceManagementDashboard {
@@ -709,6 +737,7 @@ export interface AttendanceManagementDashboard {
   abnormal_employees: AttendanceAbnormalEmployee[]
   work_hours_ranking: AttendanceRankingItem[]
   records: AttendanceManagementRecord[]
+  drilldowns: Record<AttendanceDrilldownMetric, AttendanceDrilldownRow[]>
   disclaimer: string
 }
 

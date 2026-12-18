@@ -70,7 +70,7 @@ def org(db):
     db.flush()
 
     people = [
-        Employee(id="E_HR", name="HR负责人", department_id="D_HR"),
+        Employee(id="E_HR", name="HR负责人", department_id="D_HR", position="HR专员"),
         Employee(id="E_ADMIN", name="系统管理员"),
         Employee(id="E_LEADER", name="部门负责人", department_id="D_BIZ"),
         Employee(
@@ -115,6 +115,8 @@ def org(db):
         out_result: str | None = "Normal",
         check_in: int | None = None,
         check_out: int | None = None,
+        shift_in: int | None = None,
+        shift_out: int | None = None,
         anomalies: list[str] | None = None,
     ) -> AttendanceRecord:
         return AttendanceRecord(
@@ -126,12 +128,14 @@ def org(db):
             check_out_result=out_result,
             check_in_time=check_in,
             check_out_time=check_out,
+            check_in_shift_time=shift_in,
+            check_out_shift_time=shift_out,
             anomaly_types=anomalies or [],
         )
 
     db.add_all(
         [
-            record("E_HR", check_in=_epoch(9), check_out=_epoch(18)),
+            record("E_HR", check_in=_epoch(9), check_out=_epoch(18), shift_in=_epoch(9), shift_out=_epoch(18)),
             record("E_ADMIN", check_in=_epoch(9), check_out=_epoch(17, 30)),
             record("E_LEADER", check_in=_epoch(9), check_out=_epoch(18)),
             record(
@@ -139,6 +143,8 @@ def org(db):
                 in_result="Late",
                 check_in=_epoch(9, 20),
                 check_out=_epoch(18),
+                shift_in=_epoch(9),
+                shift_out=_epoch(18),
                 anomalies=["late"],
             ),
             record(
@@ -146,6 +152,8 @@ def org(db):
                 out_result="Early",
                 check_in=_epoch(9),
                 check_out=_epoch(16),
+                shift_in=_epoch(9),
+                shift_out=_epoch(18),
                 anomalies=["early_leave"],
             ),
             record(
@@ -153,6 +161,8 @@ def org(db):
                 out_result="Lack",
                 check_in=_epoch(9),
                 check_out=None,
+                shift_in=_epoch(9),
+                shift_out=_epoch(18),
                 anomalies=["missing_punch"],
             ),
             record(
@@ -477,3 +487,101 @@ def test_lack_todo_without_punch_is_pending_not_absent(client, org):
     assert all(row["employee_id"] != "E_TODO2" for row in data["abnormal_employees"])
     detail = {row["employee_id"]: row for row in data["records"]}
     assert detail["E_TODO2"]["status"] == "待打卡"
+
+
+def test_detail_records_include_shift_time_column(client):
+    records = _dashboard(client)["records"]
+    by_emp = {row["employee_id"]: row for row in records}
+    assert by_emp["E_HR"]["shift_time"] == "09:00-18:00"
+    assert by_emp["E_SOLO"]["shift_time"] == "09:00-18:00"
+    # 无排班/未配置班次时间：返回 null，前端显示「未排班」
+    assert by_emp["E_LEADER"]["shift_time"] is None
+    assert by_emp["E_REST"]["shift_time"] is None
+
+
+def test_detail_shift_time_respects_department_filter(client):
+    data = _dashboard(client, department_id="D_BIZ")
+    by_emp = {row["employee_id"]: row for row in data["records"]}
+    assert by_emp["E_SOLO"]["shift_time"] == "09:00-18:00"
+    assert by_emp["E_LEADER"]["shift_time"] is None
+    assert "E_HR" not in by_emp
+
+
+def test_shift_time_only_one_end_present_returns_null(db, org):
+    from backend.app.services.attendance_management import build_management_dashboard
+
+    emp = db.query(Employee).filter(Employee.id == "E_EMP1").one()
+    assert emp is not None
+    rec = db.query(AttendanceRecord).filter(AttendanceRecord.employee_id == "E_EMP1").one()
+    rec.check_in_shift_time = _epoch(9)
+    rec.check_out_shift_time = None
+    db.flush()
+    data = build_management_dashboard(db, DAY)
+    row = next(r for r in data["records"] if r["employee_id"] == "E_EMP1")
+    assert row["shift_time"] is None
+
+
+def test_drilldowns_match_card_counts(client):
+    data = _dashboard(client)
+    summary = data["summary"]
+    drill = data["drilldowns"]
+    assert len(drill["attendance_rate"]) == summary["actual_count"]
+    assert len(drill["actual_count"]) == summary["actual_count"]
+    assert len(drill["absence_rate"]) == summary["absent_count"]
+    assert len(drill["absent_count"]) == summary["absent_count"]
+    assert len(drill["expected_count"]) == summary["expected_count"]
+    assert len(drill["late_count"]) == summary["late_count"]
+    assert len(drill["early_leave_count"]) == summary["early_leave_count"]
+    assert len(drill["missing_punch_count"]) == summary["missing_punch_count"]
+    assert {row["employee_id"] for row in drill["late_count"]} == {"E_EMP1"}
+    assert {row["employee_id"] for row in drill["early_leave_count"]} == {"E_EMP2"}
+    assert {row["employee_id"] for row in drill["missing_punch_count"]} == {"E_SOLO", "E_OTHER"}
+    assert {row["employee_id"] for row in drill["absent_count"]} == {"E_OTHER"}
+    assert {row["employee_id"] for row in drill["attendance_rate"]} == {
+        row["employee_id"] for row in drill["actual_count"]
+    }
+
+
+def test_drilldown_rows_include_required_fields_and_anomaly_detail(client):
+    drill = _dashboard(client)["drilldowns"]
+    late = drill["late_count"][0]
+    assert late["employee_name"] == "主管甲"
+    assert late["department_name"] == "业务部"
+    assert "position" in late
+    assert late["shift_time"] == "09:00-18:00"
+    assert late["check_in_time"] == _epoch(9, 20)
+    assert late["check_out_time"] == _epoch(18)
+    assert "迟到 20 分钟" in late["anomaly_detail"]
+
+    early = drill["early_leave_count"][0]
+    assert "早退 120 分钟" in early["anomaly_detail"]
+
+    missing = next(
+        row for row in drill["missing_punch_count"] if row["employee_id"] == "E_SOLO"
+    )
+    assert "缺下班卡" in missing["anomaly_detail"]
+
+    absent = drill["absent_count"][0]
+    assert "旷工" in absent["anomaly_detail"]
+
+    hr = next(row for row in drill["attendance_rate"] if row["employee_id"] == "E_HR")
+    assert hr["position"] == "HR专员"
+    assert hr["shift_time"] == "09:00-18:00"
+    assert hr["anomaly_detail"] == "正常"
+
+
+def test_drilldowns_respect_department_filter_and_empty_metrics(client):
+    data = _dashboard(client, department_id="D_BIZ")
+    summary = data["summary"]
+    drill = data["drilldowns"]
+    assert len(drill["late_count"]) == summary["late_count"] == 1
+    assert {row["employee_id"] for row in drill["expected_count"]} == {
+        "E_LEADER",
+        "E_EMP1",
+        "E_EMP2",
+        "E_SOLO",
+    }
+    hr_data = _dashboard(client, department_id="D_HR")
+    assert hr_data["summary"]["late_count"] == 0
+    assert hr_data["drilldowns"]["late_count"] == []
+    assert hr_data["drilldowns"]["absent_count"] == []
