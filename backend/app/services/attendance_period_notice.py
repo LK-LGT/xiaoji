@@ -99,8 +99,12 @@ def _configured_no_shift_names() -> set[str]:
     return {item.strip() for item in raw.split(",") if item.strip()}
 
 
-def no_shift_department_ids(db: Session) -> set[str]:
-    """无排班部门 ID 集合（含下级），已配置差异化规则的部门自动移出。"""
+def no_shift_department_ids(db: Session, *, exclude_configured: bool = True) -> set[str]:
+    """无排班部门 ID 集合（含下级），已配置差异化规则的部门自动移出。
+
+    ``exclude_configured=False`` 时返回旧口径名单（含已配置规则的部门），
+    供无排班数据回退旧口径时使用。
+    """
     names = _configured_no_shift_names()
     if not names:
         return set()
@@ -110,6 +114,8 @@ def no_shift_department_ids(db: Session) -> set[str]:
         logger.warning("考勤无排班部门配置未匹配到任何部门，本次按全部有排班处理")
         return set()
     expanded = set(_department_descendants(db, root_ids))
+    if not exclude_configured:
+        return expanded
     from .attendance_rule_config import load_rule_book
 
     book = load_rule_book(db)
@@ -445,18 +451,35 @@ def build_employee_period(
     for record in rows:
         grouped[record.work_date].append(record)
 
-    from .attendance_rule_config import load_rule_book, resolve_employee_rule
+    from .attendance_rule_config import (
+        employees_missing_schedule,
+        load_rule_book,
+        resolve_employee_rule,
+    )
 
     book = load_rule_book(db)
     rule = resolve_employee_rule(employee, employee.department_id, book)
     if not rule.is_legacy:
-        days = _configured_employee_days(db, employee, start, end, grouped)
-        return EmployeePeriod(
-            employee=employee,
-            start=start,
-            end=end,
-            no_shift=False,
-            days=days,
+        months: list[tuple[int, int]] = []
+        cursor = date(start.year, start.month, 1)
+        while cursor <= end:
+            months.append((cursor.year, cursor.month))
+            if cursor.month == 12:
+                cursor = date(cursor.year + 1, 1, 1)
+            else:
+                cursor = date(cursor.year, cursor.month + 1, 1)
+        if not employees_missing_schedule(db, [employee.id], months):
+            days = _configured_employee_days(db, employee, start, end, grouped)
+            return EmployeePeriod(
+                employee=employee,
+                start=start,
+                end=end,
+                no_shift=False,
+                days=days,
+            )
+        # 区间内有月份缺排班数据：回退旧口径（含旧的无排班部门名单）。
+        no_shift = str(employee.department_id or "") in no_shift_department_ids(
+            db, exclude_configured=False
         )
 
     days = tuple(

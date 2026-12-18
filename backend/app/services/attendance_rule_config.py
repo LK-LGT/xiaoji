@@ -716,6 +716,9 @@ def load_month_judgments(
 
     result: dict[str, dict[date, judgment.DayJudgment]] = {}
     for employee_id, rule in effective_by_employee.items():
+        # 当月没有任何排班数据的员工不参与规则引擎，调用方回退旧口径（按打卡记录）。
+        if employee_id not in shift_by_employee:
+            continue
         result[employee_id] = judgment.judge_month(
             records_by_employee.get(employee_id, {}),
             shift_by_employee.get(employee_id, {}),
@@ -725,3 +728,62 @@ def load_month_judgments(
             dates=days,
         )
     return result
+
+
+def employees_with_schedule_in_range(
+    db: Session,
+    employee_ids: Iterable[str],
+    start_date: date,
+    end_date: date,
+) -> set[str]:
+    """返回区间内有任意排班记录（employee_shift_day）的员工 ID 集合。"""
+    ids = {str(eid) for eid in employee_ids if eid}
+    if not ids:
+        return set()
+    rows = db.execute(
+        select(EmployeeShiftDay.employee_id)
+        .where(
+            EmployeeShiftDay.employee_id.in_(ids),
+            EmployeeShiftDay.work_date >= start_date,
+            EmployeeShiftDay.work_date <= end_date,
+        )
+        .distinct()
+    ).scalars()
+    return {str(value) for value in rows if value is not None}
+
+
+def employees_missing_schedule(
+    db: Session,
+    employee_ids: Iterable[str],
+    months: Iterable[tuple[int, int]],
+) -> set[str]:
+    """返回在给定自然月中有任一月完全缺少排班数据的员工 ID 集合。"""
+    ids = {str(eid) for eid in employee_ids if eid}
+    month_list = sorted(set(months))
+    if not ids or not month_list:
+        return set()
+    first_year, first_month = month_list[0]
+    start_date = date(first_year, first_month, 1)
+    last_year, last_month = month_list[-1]
+    if last_month == 12:
+        end_date = date(last_year + 1, 1, 1)
+    else:
+        end_date = date(last_year, last_month + 1, 1)
+    end_date = end_date.replace(day=1)
+    rows = db.execute(
+        select(EmployeeShiftDay.employee_id, EmployeeShiftDay.work_date).where(
+            EmployeeShiftDay.employee_id.in_(ids),
+            EmployeeShiftDay.work_date >= start_date,
+            EmployeeShiftDay.work_date < end_date,
+        )
+    ).all()
+    seen: dict[str, set[tuple[int, int]]] = defaultdict(set)
+    for employee_id, work_date in rows:
+        if work_date is not None:
+            seen[str(employee_id)].add((work_date.year, work_date.month))
+    missing: set[str] = set()
+    for employee_id in ids:
+        covered = seen.get(employee_id, set())
+        if any(month not in covered for month in month_list):
+            missing.add(employee_id)
+    return missing

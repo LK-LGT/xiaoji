@@ -110,6 +110,7 @@ def collect_candidates(db: Session, work_date: date) -> list[NoticeCandidate]:
     )
 
     no_shift_ids = no_shift_department_ids(db)
+    legacy_no_shift_ids = no_shift_department_ids(db, exclude_configured=False)
     rows = db.execute(
         select(AttendanceRecord, Employee)
         .join(Employee, Employee.id == AttendanceRecord.employee_id)
@@ -147,10 +148,12 @@ def collect_candidates(db: Session, work_date: date) -> list[NoticeCandidate]:
 
     grouped: dict[str, tuple[Employee, list[NoticeEntry]]] = {}
     seen_configured: set[str] = set()
+    # 仅当月有排班数据的配置员工走规则引擎；缺排班数据的回退旧口径。
+    active_engine_ids = set(engine_days)
     for record, employee in rows:
-        if no_shift_ids and str(employee.department_id or "") in no_shift_ids:
-            continue
-        if employee.id in rule_by_employee:
+        if employee.id in active_engine_ids:
+            if no_shift_ids and str(employee.department_id or "") in no_shift_ids:
+                continue
             if employee.id in seen_configured:
                 continue
             day_judgment = engine_days.get(employee.id, {}).get(work_date)
@@ -184,6 +187,11 @@ def collect_candidates(db: Session, work_date: date) -> list[NoticeCandidate]:
                     )
                 ],
             )
+            continue
+        if (
+            legacy_no_shift_ids
+            and str(employee.department_id or "") in legacy_no_shift_ids
+        ):
             continue
         present = set(record.anomaly_types or [])
         types = tuple(value for value in _TYPE_ORDER if value in present)

@@ -131,6 +131,7 @@ class AttendanceStatisticsService:
         period_days: dict[str, dict[str, set[str]]] = {}
 
         from .attendance_rule_config import (
+            employees_missing_schedule,
             load_month_judgments,
             load_rule_book,
             resolve_employee_rule,
@@ -143,7 +144,21 @@ class AttendanceStatisticsService:
             if employee is not None
             else None
         )
-        if rule is not None and not rule.is_legacy:
+        months: list[tuple[int, int]] = []
+        cursor = date(start_date.year, start_date.month, 1)
+        while cursor <= end_date:
+            months.append((cursor.year, cursor.month))
+            if cursor.month == 12:
+                cursor = date(cursor.year + 1, 1, 1)
+            else:
+                cursor = date(cursor.year, cursor.month + 1, 1)
+        engine_ready = rule is not None and not rule.is_legacy
+        if engine_ready and employee is not None:
+            # 区间内任一月缺排班数据：回退旧口径（按原始打卡记录聚合）。
+            engine_ready = not employees_missing_schedule(
+                self.db, [employee.id], months
+            )
+        if engine_ready and employee is not None:
             for row in rows:
                 day_text = row.work_date.isoformat()
                 worked_dates.add(day_text)
@@ -160,14 +175,6 @@ class AttendanceStatisticsService:
                     latest_as_of is None or row.as_of > latest_as_of
                 ):
                     latest_as_of = row.as_of
-            months: list[tuple[int, int]] = []
-            cursor = date(start_date.year, start_date.month, 1)
-            while cursor <= end_date:
-                months.append((cursor.year, cursor.month))
-                if cursor.month == 12:
-                    cursor = date(cursor.year + 1, 1, 1)
-                else:
-                    cursor = date(cursor.year, cursor.month + 1, 1)
             for year, month in months:
                 judgments = load_month_judgments(
                     self.db, [employee], book, year, month, today=date.today()

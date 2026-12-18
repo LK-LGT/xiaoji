@@ -198,3 +198,11 @@ test('看板提供部门考勤规则配置入口并对接规则接口', () => {
   assert.match(view, /monthly_buffer/)
   assert.match(view, /hours_only/)
 })
+
+test('无排班数据时看板展示回退旧口径提示', () => {
+  assert.match(api, /schedule_fallback: boolean/)
+  assert.match(api, /schedule_fallback_notice: string \| null/)
+  assert.match(view, /dashboard\?\.schedule_fallback/)
+  assert.match(view, /排班数据尚未同步/)
+  assert.match(view, /schedule_fallback_notice/)
+})

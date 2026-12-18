@@ -747,6 +747,9 @@ export interface AttendanceManagementDashboard {
   work_hours_ranking: AttendanceRankingItem[]
   records: AttendanceManagementRecord[]
   drilldowns: Record<AttendanceDrilldownMetric, AttendanceDrilldownRow[]>
+  schedule_fallback: boolean
+  schedule_fallback_employee_count: number
+  schedule_fallback_notice: string | null
   disclaimer: string
 }
 

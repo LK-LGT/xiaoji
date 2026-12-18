@@ -429,3 +429,51 @@ def test_stats_uses_engine(org):
         "E_OPS", date(2026, 12, 1), date(2026, 12, 31)
     )
     assert summary.anomaly_counts == {"late": 2}
+
+
+def test_fallback_to_legacy_when_schedule_data_missing(org):
+    """生产未同步排班（employee_shift_day 为空）时：配置员工回退旧口径，不再全员未排班。"""
+    config.replace_rules(org, DEFAULT_PAYLOAD, operator_id="E_HR")
+    org.add(
+        AttendanceRecord(
+            employee_id="E_OPS",
+            work_date=DAY,
+            shift_seq=0,
+            task_shift_type=0,
+            check_in_result="Normal",
+            check_out_result="Normal",
+            check_in_time=_ts(DAY, 10, 40),
+            check_out_time=_ts(DAY, 19, 40),
+            anomaly_types=["late"],
+        )
+    )
+    org.commit()
+    # 无排班：引擎跳过，证据/明细/统计均回退旧口径
+    assert config.load_month_judgments(
+        org,
+        [org.get(Employee, "E_OPS")],
+        config.load_rule_book(org),
+        DAY.year,
+        DAY.month,
+        today=DAY,
+    ) == {}
+    assert attendance_evidence.compute_effective_counts(
+        org, org.get(Employee, "E_OPS"), "D_DOUDIAN", DAY.year, DAY.month
+    ) is None
+    assert attendance_evidence.effective_types_by_day(
+        org, org.get(Employee, "E_OPS"), DAY, DAY
+    ) is None
+
+    data = attendance_management.build_management_dashboard(org, DAY)
+    statuses = {r["employee_id"]: r["status"] for r in data["records"]}
+    assert statuses["E_OPS"] == "迟到"
+    assert "E_OPS" in {r["employee_id"] for r in data["drilldowns"]["expected_count"]}
+    assert data["summary"]["expected_count"] >= 1
+    assert data["schedule_fallback"] is True
+    assert data["schedule_fallback_employee_count"] >= 1
+    assert "旧口径" in (data["schedule_fallback_notice"] or "")
+
+    summary = attendance_stats.AttendanceStatisticsService(org).summarize(
+        "E_OPS", DAY, DAY
+    )
+    assert summary.anomaly_counts == {"late": 1}

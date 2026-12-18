@@ -93,7 +93,7 @@ def compute_effective_counts(
     rule = resolve_employee_rule(employee, department_id, book)
     if rule.is_legacy:
         return None
-    days = load_month_judgments(
+    judgments = load_month_judgments(
         db,
         [employee],
         book,
@@ -101,8 +101,11 @@ def compute_effective_counts(
         month,
         today=date.today(),
         department_by_employee={employee.id: department_id},
-    ).get(employee.id, {})
-    return judgment.effective_types_from_days(days.values())
+    )
+    if employee.id not in judgments:
+        # 当月无排班数据：回退旧口径（按 Evidence 表现有证据 / 原始打卡行）。
+        return None
+    return judgment.effective_types_from_days(judgments[employee.id].values())
 
 
 def _engine_as_of(
@@ -211,10 +214,13 @@ def effective_types_by_day(
     result: dict[date, tuple[str, ...]] = {}
     cursor = date(start_date.year, start_date.month, 1)
     while cursor <= end_date:
-        days = load_month_judgments(
+        judgments = load_month_judgments(
             db, [employee], book, cursor.year, cursor.month, today=date.today()
-        ).get(employee.id, {})
-        for day, day_judgment in days.items():
+        )
+        if employee.id not in judgments:
+            # 区间内任一月缺排班数据：整段回退旧口径（调用方使用原始 anomaly_types）。
+            return None
+        for day, day_judgment in judgments[employee.id].items():
             if day < start_date or day > end_date:
                 continue
             result[day] = tuple(day_judgment.anomaly_types)

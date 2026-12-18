@@ -409,12 +409,41 @@ class AttendanceSyncService:
             if not rule.is_legacy:
                 configured_ids.add(emp_id)
 
-        # 聚合：(employee_id, period, anomaly_type) → count
+        months: list[tuple[int, int]] = []
+        cursor = date(start_date.year, start_date.month, 1)
+        while cursor <= end_date:
+            months.append((cursor.year, cursor.month))
+            if cursor.month == 12:
+                cursor = date(cursor.year + 1, 1, 1)
+            else:
+                cursor = date(cursor.year, cursor.month + 1, 1)
+        all_types = (
+            "late",
+            "early_leave",
+            "missing_punch",
+            "outside",
+            "leave",
+            "overtime",
+        )
+        # 逐配置员工 × 自然月现算；某月没有排班数据（返回 None）则该月回退旧口径。
+        engine_counts: dict[tuple[str, str], dict[str, int]] = {}
+        for emp_id in sorted(configured_ids):
+            emp = employees[emp_id]
+            for year, month in months:
+                period = f"{year:04d}-{month:02d}"
+                counts = compute_effective_counts(
+                    self.db, emp, emp.department_id, year, month
+                )
+                if counts is None:
+                    continue
+                engine_counts[(emp_id, period)] = counts
+
+        # 聚合：(employee_id, period, anomaly_type) → count（legacy 或引擎回退月份）
         buckets: dict[tuple[str, str, str], dict[str, Any]] = {}
         for row in rows:
-            if row.employee_id in configured_ids:
-                continue
             period = period_of(row.work_date)
+            if (row.employee_id, period) in engine_counts:
+                continue
             for atype in row.anomaly_types or []:
                 key = (row.employee_id, period, atype)
                 bucket = buckets.setdefault(
@@ -439,61 +468,38 @@ class AttendanceSyncService:
                 bucket["approved"] = True
 
         cleared_refs: list[evidence_service.AnomalyInput] = []
-        months: list[tuple[int, int]] = []
-        cursor = date(start_date.year, start_date.month, 1)
-        while cursor <= end_date:
-            months.append((cursor.year, cursor.month))
-            if cursor.month == 12:
-                cursor = date(cursor.year + 1, 1, 1)
-            else:
-                cursor = date(cursor.year, cursor.month + 1, 1)
-        all_types = (
-            "late",
-            "early_leave",
-            "missing_punch",
-            "outside",
-            "leave",
-            "overtime",
-        )
-        for emp_id in sorted(configured_ids):
-            emp = employees[emp_id]
-            for year, month in months:
-                period = f"{year:04d}-{month:02d}"
-                counts = compute_effective_counts(
-                    self.db, emp, emp.department_id, year, month
-                ) or {}
-                for atype in all_types:
-                    enum_type = AttendanceAnomalyType(atype)
-                    cleared_refs.append(
-                        evidence_service.AnomalyInput(
-                            employee_id=emp_id,
-                            period=period,
-                            anomaly_type=enum_type,
-                            count=0,
-                        )
+        for (emp_id, period), counts in engine_counts.items():
+            year, month = (int(part) for part in period.split("-", 1))
+            for atype in all_types:
+                enum_type = AttendanceAnomalyType(atype)
+                cleared_refs.append(
+                    evidence_service.AnomalyInput(
+                        employee_id=emp_id,
+                        period=period,
+                        anomaly_type=enum_type,
+                        count=0,
                     )
-                    if counts.get(atype):
-                        _, month_end = attendance_engine.month_bounds_of(
-                            year, month
-                        )
-                        range_start = max(start_date, date(year, month, 1))
-                        range_end = min(end_date, month_end)
-                        sub_rows = [
-                            r
-                            for r in rows
-                            if r.employee_id == emp_id
-                            and range_start <= r.work_date <= range_end
-                            and r.as_of
-                        ]
-                        latest_as_of = (
-                            max(r.as_of for r in sub_rows) if sub_rows else None
-                        )
-                        buckets[(emp_id, period, atype)] = {
-                            "count": int(counts[atype]),
-                            "as_of": latest_as_of,
-                            "dates": [],
-                            "approved": True if atype == "leave" else None,
-                        }
+                )
+                if counts.get(atype):
+                    _, month_end = attendance_engine.month_bounds_of(year, month)
+                    range_start = max(start_date, date(year, month, 1))
+                    range_end = min(end_date, month_end)
+                    sub_rows = [
+                        r
+                        for r in rows
+                        if r.employee_id == emp_id
+                        and range_start <= r.work_date <= range_end
+                        and r.as_of
+                    ]
+                    latest_as_of = (
+                        max(r.as_of for r in sub_rows) if sub_rows else None
+                    )
+                    buckets[(emp_id, period, atype)] = {
+                        "count": int(counts[atype]),
+                        "as_of": latest_as_of,
+                        "dates": [],
+                        "approved": True if atype == "leave" else None,
+                    }
 
         anomalies: list[evidence_service.AnomalyInput] = []
         for (emp_id, period, atype), bucket in sorted(buckets.items()):

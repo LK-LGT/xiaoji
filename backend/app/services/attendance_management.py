@@ -45,6 +45,7 @@ from ..domain.workday_models import (
 from . import attendance_judgment as attendance_engine
 from .attendance_anomaly_notice import format_shift_time
 from .attendance_rule_config import (
+    employees_with_schedule_in_range,
     load_month_judgments,
     load_rule_book,
     resolve_employee_rule,
@@ -191,6 +192,37 @@ def _last_check_out(records: list[AttendanceRecord]) -> int | None:
         ),
         None,
     )
+
+
+def _legacy_fallback_status(records: list[AttendanceRecord]) -> tuple[str, str]:
+    """无排班数据时回退旧口径（按打卡记录反推应出勤与状态）。
+
+    返回 ``(schedule_state, status)``；有有效工作记录即视为应出勤，
+    异常按 旷工 → 迟到 → 早退 → 缺卡 → 正常 优先级归一。
+    """
+    work_records = [
+        row
+        for row in records
+        if not is_rest_record(row) and not is_pending_record(row)
+    ]
+    if not work_records:
+        if records and any(is_rest_record(row) for row in records):
+            return SCHEDULE_REST, STATUS_REST
+        if records:
+            return SCHEDULE_UNASSIGNED, STATUS_PENDING
+        return SCHEDULE_UNASSIGNED, STATUS_UNSCHEDULED
+    if not any(has_punch(row) for row in work_records):
+        return SCHEDULE_WORK, STATUS_ABSENT
+    anomalies = {
+        key for row in work_records for key in (row.anomaly_types or [])
+    }
+    if "late" in anomalies:
+        return SCHEDULE_WORK, STATUS_LATE
+    if "early_leave" in anomalies:
+        return SCHEDULE_WORK, STATUS_EARLY
+    if "missing_punch" in anomalies:
+        return SCHEDULE_WORK, STATUS_MISSING
+    return SCHEDULE_WORK, STATUS_NORMAL
 
 
 def classify_attendance_status(
@@ -460,6 +492,8 @@ def build_management_dashboard(
     )
     records_by_employee: dict[str, list[AttendanceRecord]] = defaultdict(list)
     shift_by_employee: dict[str, EmployeeShiftDay] = {}
+    configured_employee_ids = {emp.id for emp in configured_employees}
+    fallback_employee_ids: set[str] = set()
     leave_type_by_employee = _effective_leave_types(db, target_date, employee_ids)
     if employee_ids:
         rows = list(
@@ -486,6 +520,12 @@ def build_management_dashboard(
         )
         for shift_row in shift_rows:
             shift_by_employee.setdefault(shift_row.employee_id, shift_row)
+        month_start, month_end = attendance_engine.month_bounds_of(target_date)
+        schedule_ready_ids = employees_with_schedule_in_range(
+            db, employee_ids, month_start, month_end
+        )
+        # 仅配置了规则的员工在缺排班数据时回退旧口径；legacy 员工维持原「未排班」语义。
+        fallback_employee_ids = configured_employee_ids - schedule_ready_ids
 
     expected_ids: set[str] = set()
     actual_ids: set[str] = set()
@@ -528,6 +568,9 @@ def build_management_dashboard(
             raw_anomalies_by_employee[employee_id] = list(
                 engine_day.raw_anomaly_types
             )
+        elif employee_id in fallback_employee_ids:
+            # 当月无排班数据（如生产未开启排班同步）：回退旧口径，避免全员「未排班」。
+            state, status = _legacy_fallback_status(records)
         else:
             state = schedule_state(shift_day)
             status = classify_attendance_status(
@@ -571,6 +614,23 @@ def build_management_dashboard(
             early_ids.add(employee_id)
         elif status == STATUS_MISSING:
             missing_ids.add(employee_id)
+        if employee_id in fallback_employee_ids and state == SCHEDULE_WORK:
+            # 旧口径按异常类型分别计数（同一人可同时迟到+缺卡）
+            work_records = [
+                row
+                for row in records
+                if not is_rest_record(row) and not is_pending_record(row)
+            ]
+            anomalies = {
+                key for row in work_records for key in (row.anomaly_types or [])
+            }
+            if any(has_punch(row) for row in work_records):
+                if "late" in anomalies:
+                    late_ids.add(employee_id)
+                if "early_leave" in anomalies:
+                    early_ids.add(employee_id)
+                if "missing_punch" in anomalies:
+                    missing_ids.add(employee_id)
 
     expected_count = len(expected_ids)
     actual_count = len(actual_ids)
@@ -891,5 +951,12 @@ def build_management_dashboard(
         "work_hours_ranking": work_hours_ranking,
         "records": records,
         "drilldowns": drilldowns,
+        "schedule_fallback": bool(fallback_employee_ids),
+        "schedule_fallback_employee_count": len(fallback_employee_ids),
+        "schedule_fallback_notice": (
+            "当月排班数据尚未同步，暂按打卡记录旧口径统计；排班同步完成后自动按部门规则判定。"
+            if fallback_employee_ids
+            else None
+        ),
         "disclaimer": "考勤数据只作参考，不参与算分",
     }

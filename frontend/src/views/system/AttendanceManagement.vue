@@ -52,6 +52,15 @@
       :description="error"
     />
 
+    <el-alert
+      v-if="dashboard?.schedule_fallback"
+      type="warning"
+      show-icon
+      :closable="false"
+      title="排班数据尚未同步，部分员工暂按打卡记录口径统计"
+      :description="dashboard.schedule_fallback_notice || '排班同步完成后自动切换为新规则口径。'"
+    />
+
     <!-- 指标卡片 -->
     <div class="metric-grid">
       <div
