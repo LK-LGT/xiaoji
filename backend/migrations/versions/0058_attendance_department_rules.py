@@ -151,43 +151,56 @@ def upgrade() -> None:
 
     conn = op.get_bind()
     now = datetime.utcnow()
+    rule_table = sa.table(
+        "attendance_department_rule",
+        sa.column("rule_key", sa.String),
+        sa.column("rule_name", sa.String),
+        sa.column("rule_type", sa.String),
+        sa.column("config", sa.JSON),
+        sa.column("enabled", sa.Boolean),
+        sa.column("sort_order", sa.Integer),
+        sa.column("updated_by", sa.String),
+        sa.column("created_at", sa.DateTime),
+        sa.column("updated_at", sa.DateTime),
+    )
+    binding_table = sa.table(
+        "attendance_rule_department",
+        sa.column("rule_id", sa.Integer),
+        sa.column("department_id", sa.String),
+        sa.column("leader_exempt", sa.Boolean),
+        sa.column("created_at", sa.DateTime),
+    )
     for rule_key, rule_name, rule_type, config, sort_order, bindings in SEED_RULES:
-        result = conn.execute(
-            sa.text(
-                "INSERT INTO attendance_department_rule "
-                "(rule_key, rule_name, rule_type, config, enabled, sort_order, "
-                " updated_by, created_at, updated_at) "
-                "VALUES (:rule_key, :rule_name, :rule_type, :config, :enabled, "
-                " :sort_order, NULL, :created_at, :updated_at)"
-            ),
-            {
-                "rule_key": rule_key,
-                "rule_name": rule_name,
-                "rule_type": rule_type,
-                "config": __import__("json").dumps(config, ensure_ascii=False),
-                "enabled": True,
-                "sort_order": sort_order,
-                "created_at": now,
-                "updated_at": now,
-            },
+        conn.execute(
+            rule_table.insert().values(
+                rule_key=rule_key,
+                rule_name=rule_name,
+                rule_type=rule_type,
+                config=config,
+                enabled=True,
+                sort_order=sort_order,
+                updated_by=None,
+                created_at=now,
+                updated_at=now,
+            )
         )
-        rule_id = result.lastrowid
+        rule_id = conn.execute(
+            sa.text(
+                "SELECT id FROM attendance_department_rule WHERE rule_key = :rule_key"
+            ),
+            {"rule_key": rule_key},
+        ).scalar_one()
         for dept_name, parent_name, leader_exempt in bindings:
             dept_id = _resolve_department_id(conn, dept_name, parent_name)
             if dept_id is None:
                 continue
             conn.execute(
-                sa.text(
-                    "INSERT INTO attendance_rule_department "
-                    "(rule_id, department_id, leader_exempt, created_at) "
-                    "VALUES (:rule_id, :department_id, :leader_exempt, :created_at)"
-                ),
-                {
-                    "rule_id": rule_id,
-                    "department_id": dept_id,
-                    "leader_exempt": bool(leader_exempt),
-                    "created_at": now,
-                },
+                binding_table.insert().values(
+                    rule_id=rule_id,
+                    department_id=dept_id,
+                    leader_exempt=bool(leader_exempt),
+                    created_at=now,
+                )
             )
 
 
