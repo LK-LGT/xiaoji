@@ -154,6 +154,17 @@ def excel(p):
     return out.getvalue()
 
 
+def test_empty_scheme_library_returns_empty_list(setup):
+    """没有方案时列表返回 200 + 空数组，页面只展示空态提示，不报 404。"""
+    db, people, app, client = setup
+    response = client.get("/v1/performance/schemes")
+    assert response.status_code == 200
+    assert response.json()["data"] == []
+    options = client.get("/v1/performance/schemes/options")
+    assert options.status_code == 200
+    assert options.json()["data"]["can_manage"] is True
+
+
 def test_import_preview_commit_idempotency_and_publish_lock(setup):
     db, people, app, client = setup
     content = excel(payload())

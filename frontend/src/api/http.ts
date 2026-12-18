@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { ElMessageBox } from 'element-plus'
+import { withBasePath } from '@/utils/basePath'
 
 export const AI_OPERATION_TIMEOUT_MS = 330_000
 const SESSION_REPLACED_CODE = 40101
@@ -56,7 +57,7 @@ function handleSessionReplaced() {
   if (showingSessionReplacedNotice) return
   showingSessionReplacedNotice = true
   const redirectToLogin = () => {
-    window.location.href = '/login'
+    window.location.href = withBasePath('/login')
   }
   void ElMessageBox.alert(
     '账号已在其他设备登录，当前登录已失效，请重新登录。',
@@ -130,7 +131,7 @@ http.interceptors.response.use((response) => {
       handleSessionReplaced()
     } else {
       clearLocalSession()
-      window.location.href = '/login'
+      window.location.href = withBasePath('/login')
     }
   }
   // ⚠️ 同上：FastAPI HTTPException 的错误体是 ``{"detail": "..."}``，

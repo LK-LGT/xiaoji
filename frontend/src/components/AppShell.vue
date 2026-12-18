@@ -244,6 +244,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useMessageStore } from '@/stores/messages'
 import { buildIdentitySignature, identityChanged } from '@/utils/identityRefresh'
 import { canInstall, onInstallAvailability, promptInstall } from '@/utils/pwa'
+import { withBasePath } from '@/utils/basePath'
 import packageInfo from '../../package.json'
 
 const router = useRouter()
@@ -576,7 +577,7 @@ async function logout() {
   }
 
   if (!navigated) {
-    window.location.replace('/login')
+    window.location.replace(withBasePath('/login'))
     return
   }
 
@@ -587,7 +588,7 @@ async function logout() {
   await new Promise((resolve) => window.setTimeout(resolve, 0))
   if (document.querySelector('.app-shell')) {
     console.warn('App shell still mounted after logout, falling back to full page reload.')
-    window.location.replace('/login')
+    window.location.replace(withBasePath('/login'))
     return
   }
 
