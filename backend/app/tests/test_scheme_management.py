@@ -23,7 +23,7 @@ from backend.app.domain.models import (
     Employee,
     HrDepartmentConfig,
 )
-from backend.app.domain.scheme_models import SchemeImportBatch, SchemeVersion
+from backend.app.domain.scheme_models import PerformanceScheme, SchemeImportBatch, SchemeVersion
 from backend.app.routes.schemes import router
 from backend.app.services import scheme_service as service
 
@@ -599,3 +599,59 @@ def test_stale_draft_save_rejected(setup):
     path = f"/v1/performance/scheme-versions/{v.id}"
     assert client.patch(path, json={"payload": payload(), "revision": 1}).status_code == 200
     assert client.patch(path, json={"payload": payload(), "revision": 1}).status_code == 409
+
+
+def test_delete_draft_version_and_cleanup_empty_scheme(setup):
+    db, people, app, client = setup
+    version = service.create_version(db, people["H"], payload())
+    db.commit()
+    copied = client.post(f"/v1/performance/scheme-versions/{version.id}/copy")
+    assert copied.status_code == 200, copied.text
+    second = copied.json()["data"]
+    assert second["version_no"] == 2
+
+    stale = client.delete(
+        f"/v1/performance/scheme-versions/{version.id}", params={"revision": version.revision + 5}
+    )
+    assert stale.status_code == 409
+    assert db.get(SchemeVersion, version.id) is not None
+
+    deleted = client.delete(
+        f"/v1/performance/scheme-versions/{version.id}", params={"revision": version.revision}
+    )
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"] == {"id": version.id, "scheme_deleted": False}
+    remaining = client.get("/v1/performance/schemes").json()["data"]
+    assert [item["id"] for item in remaining] == [second["id"]]
+    assert db.query(PerformanceScheme).count() == 1
+
+    deleted = client.delete(
+        f"/v1/performance/scheme-versions/{second['id']}", params={"revision": second["revision"]}
+    )
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"] == {"id": second["id"], "scheme_deleted": True}
+    assert client.get("/v1/performance/schemes").json()["data"] == []
+    assert db.query(SchemeVersion).count() == 0
+    assert db.query(PerformanceScheme).count() == 0
+
+
+def test_delete_version_requires_hr_and_only_allows_draft(setup):
+    db, people, app, client = setup
+    draft = service.create_version(db, people["H"], payload())
+    db.commit()
+    app.dependency_overrides[get_current_user] = lambda: people["L"]
+    assert client.delete(f"/v1/performance/scheme-versions/{draft.id}").status_code == 403
+    app.dependency_overrides[get_current_user] = lambda: people["H"]
+
+    published = service.create_version(db, people["H"], payload())
+    service.publish(db, people["H"], published)
+    db.commit()
+    denied = client.delete(
+        f"/v1/performance/scheme-versions/{published.id}", params={"revision": published.revision}
+    )
+    assert denied.status_code == 409
+    assert denied.json()["detail"] == "仅草稿方案版本可删除"
+    assert db.get(SchemeVersion, published.id) is not None
+
+    missing = client.delete("/v1/performance/scheme-versions/not-found")
+    assert missing.status_code == 404

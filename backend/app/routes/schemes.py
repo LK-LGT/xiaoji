@@ -11,13 +11,18 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, File, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from ..core.db import get_db
 from ..dependencies import get_current_user
 from ..domain.models import Department, Employee
-from ..domain.scheme_models import PerformanceScheme, SchemeImportBatch, SchemeVersion
+from ..domain.scheme_models import (
+    PerformanceScheme,
+    SchemeBinding,
+    SchemeImportBatch,
+    SchemeVersion,
+)
 from ..services import scheme_service as service
 
 router = APIRouter(prefix="/v1/performance", tags=["performance-schemes"])
@@ -327,6 +332,47 @@ def save(
     service.audit(db, user, "save", version.id)
     db.refresh(version)
     return ok(service.serialize(db, version))
+
+
+@router.delete("/scheme-versions/{version_id}")
+def delete_version(
+    version_id: str,
+    revision: int | None = None,
+    user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    version = get_version(db, user, version_id, write=True)
+    if version.status != "draft":
+        service.fail("仅草稿方案版本可删除", 409)
+    scheme_id = version.scheme_id
+    scheme = db.get(PerformanceScheme, scheme_id)
+    code = version.payload.get("code")
+    name = version.payload.get("name")
+    version_no = version.version_no
+    db.execute(delete(SchemeBinding).where(SchemeBinding.version_id == version.id))
+    statement = delete(SchemeVersion).where(
+        SchemeVersion.id == version.id, SchemeVersion.status == "draft"
+    )
+    if revision is not None:
+        statement = statement.where(SchemeVersion.revision == revision)
+    result = db.execute(statement)
+    if result.rowcount != 1:
+        service.fail("草稿版本已变化，请刷新后再删除", 409)
+    remaining = db.scalars(
+        select(SchemeVersion.id).where(SchemeVersion.scheme_id == scheme_id)
+    ).all()
+    scheme_deleted = not remaining
+    if scheme_deleted:
+        if scheme is not None:
+            db.delete(scheme)
+    elif scheme is not None:
+        db.execute(
+            update(PerformanceScheme)
+            .where(PerformanceScheme.id == scheme.id)
+            .values(revision=PerformanceScheme.revision + 1)
+        )
+    service.audit(db, user, "delete", version_id, code=code, name=name, version_no=version_no)
+    return ok({"id": version_id, "scheme_deleted": scheme_deleted})
 
 
 @router.post("/scheme-versions/{version_id}/publish")

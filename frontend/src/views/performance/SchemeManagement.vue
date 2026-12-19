@@ -28,6 +28,7 @@
             <el-button link type="primary" @click="open(row)">{{ options.can_manage && row.status === 'draft' ? '编辑' : '查看' }}</el-button>
             <el-button v-if="options.can_manage" link @click="run(() => copyVersion(row))">复制版本</el-button>
             <el-button v-if="options.can_manage && row.status === 'draft'" link type="success" @click="run(() => action(row, 'publish'))">发布</el-button>
+            <el-button v-if="options.can_manage && row.status === 'draft'" link type="danger" @click="run(() => removeDraft(row))">删除</el-button>
             <el-button v-if="options.can_manage && row.status === 'published'" link type="danger" @click="run(() => action(row, 'retire'))">停用</el-button>
           </template></el-table-column>
         </el-table>
@@ -205,7 +206,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { currentPeriod } from '@/utils/period'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { listSchemes, schemeOptions, schemeCoverage, uploadScheme, mapScheme, validateScheme, commitScheme, createScheme, saveScheme, schemeAction, schemeAudit, downloadSchemeTemplate, startSchemeTasks, type SchemePayload, type SchemeVersion, type SchemeOptions, type ImportBatch, type Coverage } from '@/api/schemes'
+import { listSchemes, schemeOptions, schemeCoverage, uploadScheme, mapScheme, validateScheme, commitScheme, createScheme, saveScheme, schemeAction, deleteScheme, schemeAudit, downloadSchemeTemplate, startSchemeTasks, type SchemePayload, type SchemeVersion, type SchemeOptions, type ImportBatch, type Coverage } from '@/api/schemes'
 const busy = ref(false), error = ref(''), tab = ref('schemes')
 const options = ref<SchemeOptions>({can_manage:false, departments:[], positions:[], columns:{}})
 const versions = ref<SchemeVersion[]>([]), departmentFilter = ref(''), statusFilter = ref(''), search = ref('')
@@ -267,6 +268,13 @@ function open(v: SchemeVersion) { editing.value=v; draft.value=JSON.parse(JSON.s
 function addMetric() { draft.value.metrics.push({code:'',name:'',type:'narrative',weight:0,unit:'',target:null,scoring_method:'manager_review',direction:'higher_is_better',scoring_description:'',evidence_required:false,rules:[]}) }
 async function save() { if (!draft.value.fields.length) draft.value.fields=draft.value.metrics.map((m,i) => ({metric_code:m.code,key:`metric_${i}_result`,label:m.name,stage:'result',type:m.type === 'narrative' ? 'textarea' : 'number',required:true})); const v=editing.value ? await saveScheme(editing.value,draft.value) : await createScheme(draft.value); editing.value=v; ElMessage.success('草稿已保存'); await load() }
 async function copyVersion(v: SchemeVersion) { const next=await schemeAction(v.id,'copy'); await load(); open(next) }
+async function removeDraft(v: SchemeVersion) {
+  await ElMessageBox.confirm(`确认删除草稿「${v.payload.name} · v${v.version_no}」？删除后不可恢复，已发布版本不受影响。`, '删除草稿', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+  const result = await deleteScheme(v.id, v.revision)
+  if (editing.value?.id === v.id) editorVisible.value = false
+  ElMessage.success(result.scheme_deleted ? '草稿已删除' : '草稿版本已删除')
+  await load()
+}
 function reviewMissing(p: SchemePayload) {
   return !!p.document && (!p.document.review_confirmed || !p.document.review_note.trim())
 }

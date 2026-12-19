@@ -40,6 +40,7 @@ export const commitScheme = (b: ImportBatch) => http.post<unknown, SchemeVersion
 export const createScheme = (payload: SchemePayload) => http.post<unknown, SchemeVersion>(`${root}/schemes`, { payload })
 export const saveScheme = (v: SchemeVersion, payload: SchemePayload) => http.patch<unknown, SchemeVersion>(`${root}/scheme-versions/${v.id}`, { payload, revision: v.revision })
 export const schemeAction = (id: string, action: string) => http.post<unknown, SchemeVersion>(`${root}/scheme-versions/${id}/${action}`)
+export const deleteScheme = (id: string, revision: number) => http.delete<unknown, { id: string; scheme_deleted: boolean }>(`${root}/scheme-versions/${id}`, { params: { revision } })
 export const schemeAudit = (id: string) => http.get<unknown, { action: string; actor_id: string; created_at: string }[]>(`${root}/scheme-versions/${id}/audit`)
 export const startSchemeTasks = (data: unknown) => http.post<unknown, { id: string; employee_count: number }[]>(`${root}/scheme-tasks`, data)
 export async function downloadSchemeTemplate() {
