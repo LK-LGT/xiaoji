@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -32,6 +32,7 @@ from backend.app.services import (
 from backend.app.services import attendance_judgment as judgment
 from backend.app.services import attendance_period_notice as period_notice
 from backend.app.services import attendance_rule_config as config
+from backend.app.services.attendance_sync import AttendanceSyncService
 from backend.app.tests.conftest import make_auth_headers
 
 UTC8 = timezone(timedelta(hours=8))
@@ -523,3 +524,40 @@ def test_position_exempt_hosts_need_no_punch(org):
         "E_HOST", DAY, DAY
     )
     assert summary.anomaly_counts == {}
+
+
+def test_sync_generate_evidence_with_configured_rule_and_shift(org):
+    """配置了规则且有排班的员工：同步生成证据不能因 month_bounds_of 调用报错。
+
+    回归 2026-12-19 生产事故：generate_evidence 以 (year, month) 调用
+    month_bounds_of(day)，导致每次同步抛 TypeError、事务回滚、考勤数据停更。
+    """
+    config.replace_rules(org, DEFAULT_PAYLOAD, operator_id="E_HR")
+    org.add(
+        AttendanceRecord(
+            employee_id="E_OPS",
+            work_date=DAY,
+            shift_seq=0,
+            task_shift_type=0,
+            check_in_result="Normal",
+            check_out_result="Normal",
+            check_in_time=_ts(DAY, 10, 40),
+            check_out_time=_ts(DAY, 19, 30),
+            anomaly_types=["late"],
+        )
+    )
+    org.add(
+        EmployeeShiftDay(employee_id="E_OPS", work_date=DAY, shift_id="S", is_workday=True)
+    )
+    org.commit()
+
+    count = AttendanceSyncService(org, None).generate_evidence(DAY, DAY)
+    assert count >= 1
+    evidence = org.execute(
+        select(Evidence).where(
+            Evidence.employee_id == "E_OPS",
+            Evidence.anomaly_type == "late",
+        )
+    ).scalars().all()
+    assert len(evidence) == 1
+    assert evidence[0].anomaly_count == 1

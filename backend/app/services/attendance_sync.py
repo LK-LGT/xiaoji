@@ -481,7 +481,9 @@ class AttendanceSyncService:
                     )
                 )
                 if counts.get(atype):
-                    _, month_end = attendance_engine.month_bounds_of(year, month)
+                    _, month_end = attendance_engine.month_bounds_of(
+                        date(year, month, 1)
+                    )
                     range_start = max(start_date, date(year, month, 1))
                     range_end = min(end_date, month_end)
                     sub_rows = [
