@@ -16,14 +16,14 @@
           placeholder="选择日期"
           :clearable="false"
           style="width: 160px"
-          @change="loadDashboard"
+          @change="onQueryChange"
         />
         <el-select
           v-model="departmentId"
           placeholder="全部部门"
           clearable
           style="width: 180px"
-          @change="loadDashboard"
+          @change="onQueryChange"
         >
           <el-option
             v-for="dept in departments"
@@ -323,28 +323,103 @@
       <div class="section-header">
         <div>
           <h2>考勤明细记录</h2>
-          <p class="muted-text">共 {{ records.length }} 条 · {{ dashboard?.disclaimer || '考勤数据只作参考，不参与算分' }}</p>
+          <p class="muted-text detail-summary">
+            共 {{ records.length }} 条<template v-if="hasRecordFilters">（筛选后 {{ filteredRecords.length }} 条）</template>
+            · {{ dashboard?.disclaimer || '考勤数据只作参考，不参与算分' }}
+            <el-button
+              v-if="hasRecordFilters"
+              link
+              type="primary"
+              size="small"
+              @click="clearRecordFilters"
+            >清除筛选</el-button>
+          </p>
         </div>
       </div>
-      <el-table :data="records" stripe size="small" class="mt16" empty-text="当日暂无考勤记录">
-        <el-table-column prop="work_date" label="日期" width="110" />
-        <el-table-column prop="employee_name" label="员工" min-width="100" />
-        <el-table-column prop="department_name" label="部门" min-width="120" />
+      <el-table
+        :data="filteredRecords"
+        stripe
+        size="small"
+        class="mt16 detail-table"
+        :empty-text="records.length ? '没有符合筛选条件的记录' : '当日暂无考勤记录'"
+      >
+        <el-table-column prop="work_date" width="110">
+          <template #header>
+            <TableHeaderFilter
+              label="日期"
+              :options="recordFilterOptions.work_date"
+              v-model="recordFilters.work_date"
+            />
+          </template>
+        </el-table-column>
+        <el-table-column prop="employee_name" min-width="100">
+          <template #header>
+            <TableHeaderFilter
+              label="员工"
+              :options="recordFilterOptions.employee_name"
+              v-model="recordFilters.employee_name"
+            />
+          </template>
+        </el-table-column>
+        <el-table-column prop="department_name" min-width="120">
+          <template #header>
+            <TableHeaderFilter
+              label="部门"
+              :options="recordFilterOptions.department_name"
+              v-model="recordFilters.department_name"
+            />
+          </template>
+        </el-table-column>
         <el-table-column label="班次" width="110">
+          <template #header>
+            <TableHeaderFilter
+              label="班次"
+              :options="recordFilterOptions.shift"
+              v-model="recordFilters.shift"
+            />
+          </template>
           <template #default="{ row }">
             <span :class="{ 'muted-text': shiftIsMuted(row) }">{{ shiftDisplay(row) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="上班打卡" width="100">
+          <template #header>
+            <TableHeaderFilter
+              label="上班打卡"
+              :options="recordFilterOptions.check_in"
+              v-model="recordFilters.check_in"
+            />
+          </template>
           <template #default="{ row }">{{ formatTime(row.check_in_time) }}</template>
         </el-table-column>
         <el-table-column label="下班打卡" width="100">
+          <template #header>
+            <TableHeaderFilter
+              label="下班打卡"
+              :options="recordFilterOptions.check_out"
+              v-model="recordFilters.check_out"
+            />
+          </template>
           <template #default="{ row }">{{ formatTime(row.check_out_time) }}</template>
         </el-table-column>
         <el-table-column label="工时" width="90">
+          <template #header>
+            <TableHeaderFilter
+              label="工时"
+              :options="recordFilterOptions.work_hours"
+              v-model="recordFilters.work_hours"
+            />
+          </template>
           <template #default="{ row }">{{ row.work_hours.toFixed(2) }}h</template>
         </el-table-column>
         <el-table-column label="状态" width="144">
+          <template #header>
+            <TableHeaderFilter
+              label="状态"
+              :options="recordFilterOptions.status"
+              v-model="recordFilters.status"
+            />
+          </template>
           <template #default="{ row }">
             <el-tag
               :type="statusTagType(row.status)"
@@ -354,6 +429,13 @@
           </template>
         </el-table-column>
         <el-table-column label="原始结果" min-width="160">
+          <template #header>
+            <TableHeaderFilter
+              label="原始结果"
+              :options="recordFilterOptions.raw_result"
+              v-model="recordFilters.raw_result"
+            />
+          </template>
           <template #default="{ row }">
             {{ rawResultDisplay(row) }}
           </template>
@@ -533,9 +615,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ArrowRight, Download, Refresh, Search, Setting } from '@element-plus/icons-vue'
 import { useRoute } from 'vue-router'
+import TableHeaderFilter from '@/components/TableHeaderFilter.vue'
 import {
   fetchAttendanceManagementDashboard,
   fetchAttendanceRules,
@@ -600,6 +683,108 @@ const ranking = computed<AttendanceRankingItem[]>(
 const records = computed<AttendanceManagementRecord[]>(
   () => dashboard.value?.records ?? [],
 )
+
+type DetailFilterKey =
+  | 'work_date'
+  | 'employee_name'
+  | 'department_name'
+  | 'shift'
+  | 'check_in'
+  | 'check_out'
+  | 'work_hours'
+  | 'status'
+  | 'raw_result'
+
+const DETAIL_FILTER_KEYS: DetailFilterKey[] = [
+  'work_date',
+  'employee_name',
+  'department_name',
+  'shift',
+  'check_in',
+  'check_out',
+  'work_hours',
+  'status',
+  'raw_result',
+]
+
+function createEmptyRecordFilters(): Record<DetailFilterKey, string[] | null> {
+  return {
+    work_date: null,
+    employee_name: null,
+    department_name: null,
+    shift: null,
+    check_in: null,
+    check_out: null,
+    work_hours: null,
+    status: null,
+    raw_result: null,
+  }
+}
+
+const recordFilters = reactive<Record<DetailFilterKey, string[] | null>>(createEmptyRecordFilters())
+
+function recordFieldValue(row: AttendanceManagementRecord, key: DetailFilterKey): string {
+  switch (key) {
+    case 'work_date':
+      return row.work_date || '-'
+    case 'employee_name':
+      return row.employee_name || '-'
+    case 'department_name':
+      return row.department_name || '-'
+    case 'shift':
+      return shiftDisplay(row)
+    case 'check_in':
+      return formatTime(row.check_in_time)
+    case 'check_out':
+      return formatTime(row.check_out_time)
+    case 'work_hours':
+      return `${row.work_hours.toFixed(2)}h`
+    case 'status':
+      return row.status || '-'
+    case 'raw_result':
+      return rawResultDisplay(row)
+  }
+}
+
+function sortRecordFilterOptions(key: DetailFilterKey, values: string[]): string[] {
+  if (key === 'work_hours') {
+    return [...values].sort((a, b) => Number.parseFloat(a) - Number.parseFloat(b))
+  }
+  return [...values].sort((a, b) => {
+    const aMissing = a === '-' || a === '—'
+    const bMissing = b === '-' || b === '—'
+    if (aMissing !== bMissing) return aMissing ? 1 : -1
+    return a.localeCompare(b, 'zh-CN', { numeric: true })
+  })
+}
+
+const recordFilterOptions = computed<Record<DetailFilterKey, string[]>>(() => {
+  const result = {} as Record<DetailFilterKey, string[]>
+  for (const key of DETAIL_FILTER_KEYS) {
+    const unique = Array.from(new Set(records.value.map((row) => recordFieldValue(row, key))))
+    result[key] = sortRecordFilterOptions(key, unique)
+  }
+  return result
+})
+
+const filteredRecords = computed<AttendanceManagementRecord[]>(() =>
+  records.value.filter((row) =>
+    DETAIL_FILTER_KEYS.every((key) => {
+      const selected = recordFilters[key]
+      return selected === null || selected.includes(recordFieldValue(row, key))
+    }),
+  ),
+)
+
+const hasRecordFilters = computed(() =>
+  DETAIL_FILTER_KEYS.some((key) => recordFilters[key] !== null),
+)
+
+function clearRecordFilters() {
+  for (const key of DETAIL_FILTER_KEYS) {
+    recordFilters[key] = null
+  }
+}
 
 const DRILLDOWN_LABELS: Record<AttendanceDrilldownMetric, string> = {
   attendance_rate: '出勤率',
@@ -892,6 +1077,11 @@ function statusTagClass(status: string) {
   return ''
 }
 
+function onQueryChange() {
+  clearRecordFilters()
+  loadDashboard()
+}
+
 async function loadDashboard() {
   loading.value = true
   error.value = ''
@@ -998,6 +1188,15 @@ onMounted(async () => {
 .rate-ok { color: #2f7d5f; font-family: "IBM Plex Mono", "Cascadia Mono", monospace; }
 .rate-warn { color: #b8741f; font-family: "IBM Plex Mono", "Cascadia Mono", monospace; }
 .rate-danger { color: #c0392b; font-family: "IBM Plex Mono", "Cascadia Mono", monospace; font-weight: 600; }
+.detail-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.detail-table :deep(.el-table__header .cell) {
+  overflow: visible;
+}
 .status-tag {
   white-space: nowrap;
 }

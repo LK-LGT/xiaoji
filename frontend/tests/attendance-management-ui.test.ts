@@ -237,3 +237,40 @@ test('考勤规则支持全局岗位免打卡（主播不要求打卡）', () =>
   assert.match(view, /setExemptPositions/)
   assert.match(view, /config\.positions/)
 })
+
+test('考勤明细表头支持下拉多选筛选并联动条数与清除', () => {
+  const detailTable = view.slice(
+    view.indexOf('考勤明细记录'),
+    view.indexOf('指标卡片下钻名单抽屉'),
+  )
+  assert.match(view, /import TableHeaderFilter from '@\/components\/TableHeaderFilter\.vue'/)
+  assert.match(detailTable, /:data="filteredRecords"/)
+  assert.match(detailTable, /没有符合筛选条件的记录/)
+  assert.match(detailTable, /筛选后 \{\{ filteredRecords\.length \}\} 条/)
+  assert.match(detailTable, /clearRecordFilters/)
+  assert.match(detailTable, /清除筛选/)
+  const filterHeaders = detailTable.match(/<TableHeaderFilter/g) ?? []
+  assert.equal(filterHeaders.length, 9, '明细表 9 列均应配置表头下拉筛选')
+  for (const label of ['日期', '员工', '部门', '班次', '上班打卡', '下班打卡', '工时', '状态', '原始结果']) {
+    assert.match(detailTable, new RegExp(`label="${label}"`))
+  }
+  for (const key of [
+    'work_date',
+    'employee_name',
+    'department_name',
+    'shift',
+    'check_in',
+    'check_out',
+    'work_hours',
+    'status',
+    'raw_result',
+  ]) {
+    assert.match(detailTable, new RegExp(`recordFilters\\.${key}`))
+    assert.match(detailTable, new RegExp(`recordFilterOptions\\.${key}`))
+  }
+})
+
+test('考勤明细筛选切换日期或部门时重置筛选条件', () => {
+  assert.match(view, /@change="onQueryChange"/)
+  assert.match(view, /function onQueryChange\(\) \{\s*clearRecordFilters\(\)\s*loadDashboard\(\)/)
+})
