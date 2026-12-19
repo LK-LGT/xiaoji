@@ -274,3 +274,11 @@ test('考勤明细筛选切换日期或部门时重置筛选条件', () => {
   assert.match(view, /@change="onQueryChange"/)
   assert.match(view, /function onQueryChange\(\) \{\s*clearRecordFilters\(\)\s*loadDashboard\(\)/)
 })
+
+test('当日待打下班卡记录的工时按当前时间实时计算并定时刷新', () => {
+  assert.match(view, /LIVE_TICK_MS = 30_000/)
+  assert.match(view, /liveHourStats/)
+  assert.match(view, /setInterval\(\(\) => \{\s*nowMs\.value = Date\.now\(\)\s*\}, LIVE_TICK_MS\)/)
+  assert.match(view, /onBeforeUnmount\(\(\) => \{\s*if \(liveTimer\) \{\s*clearInterval\(liveTimer\)/)
+  assert.match(view, /进行中：按上班打卡时间至当前时间实时计算/)
+})

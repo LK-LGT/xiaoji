@@ -243,7 +243,11 @@
             <template #default="{ row }">{{ formatTime(row.check_out_time) }}</template>
           </el-table-column>
           <el-table-column label="工时" width="76" align="right">
-            <template #default="{ row }">{{ row.work_hours.toFixed(2) }}h</template>
+            <template #default="{ row }">
+              <span :title="isLiveRow(row) ? '进行中：按上班打卡时间至当前时间实时计算' : undefined">
+                {{ row.work_hours.toFixed(2) }}h
+              </span>
+            </template>
           </el-table-column>
         </el-table>
       </div>
@@ -410,7 +414,11 @@
               v-model="recordFilters.work_hours"
             />
           </template>
-          <template #default="{ row }">{{ row.work_hours.toFixed(2) }}h</template>
+          <template #default="{ row }">
+            <span :title="isLiveRow(row) ? '进行中：按上班打卡时间至当前时间实时计算' : undefined">
+              {{ row.work_hours.toFixed(2) }}h
+            </span>
+          </template>
         </el-table-column>
         <el-table-column label="状态" width="144">
           <template #header>
@@ -615,7 +623,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ArrowRight, Download, Refresh, Search, Setting } from '@element-plus/icons-vue'
 import { useRoute } from 'vue-router'
 import TableHeaderFilter from '@/components/TableHeaderFilter.vue'
@@ -647,42 +655,167 @@ const selectedDate = ref(formatDateInput(new Date()))
 const departmentId = ref<string>('')
 
 const departments = computed(() => dashboard.value?.departments ?? [])
-const summary = computed(
-  () =>
-    dashboard.value?.summary ?? {
-      expected_count: 0,
-      actual_count: 0,
-      attendance_rate: 0,
-      absence_rate: 0,
-      late_count: 0,
-      early_leave_count: 0,
-      absent_count: 0,
-      missing_punch_count: 0,
-      total_work_hours: 0,
-      leave_count: 0,
-      rest_day_count: 0,
-      personal_leave_count: 0,
-      annual_leave_count: 0,
-    },
-)
-const departmentHours = computed<AttendanceDepartmentStat[]>(
-  () => dashboard.value?.department_hours ?? [],
-)
+
+// 当日已打上班卡、尚未打下班卡的记录：工时按「当前时间 - 上班打卡时间」实时累加。
+const LIVE_TICK_MS = 30_000
+const nowMs = ref(Date.now())
+let liveTimer: ReturnType<typeof setInterval> | null = null
+
+const liveHourStats = computed(() => {
+  const byEmployee = new Map<string, number>()
+  const byDepartment = new Map<string | null, { hours: number; employeeIds: Set<string> }>()
+  const today = formatDateInput(new Date(nowMs.value))
+  const nowSeconds = Math.floor(nowMs.value / 1000)
+  for (const row of dashboard.value?.records ?? []) {
+    if (row.work_date !== today) continue
+    if (!row.check_in_time || row.check_out_time !== null) continue
+    if (row.status === '休息' || row.status === '未排班') continue
+    const elapsedSeconds = nowSeconds - row.check_in_time
+    if (elapsedSeconds <= 0) continue
+    const hours = elapsedSeconds / 3600
+    byEmployee.set(row.employee_id, (byEmployee.get(row.employee_id) ?? 0) + hours)
+    const dept = byDepartment.get(row.department_id) ?? {
+      hours: 0,
+      employeeIds: new Set<string>(),
+    }
+    dept.hours += hours
+    dept.employeeIds.add(row.employee_id)
+    byDepartment.set(row.department_id, dept)
+  }
+  return { byEmployee, byDepartment }
+})
+
+function roundHours(value: number, digits = 4) {
+  return Number(value.toFixed(digits))
+}
+
+function isLiveRow(row: AttendanceManagementRecord) {
+  return (liveHourStats.value.byEmployee.get(row.employee_id) ?? 0) > 0
+}
+
+const summary = computed(() => {
+  const base = dashboard.value?.summary ?? {
+    expected_count: 0,
+    actual_count: 0,
+    attendance_rate: 0,
+    absence_rate: 0,
+    late_count: 0,
+    early_leave_count: 0,
+    absent_count: 0,
+    missing_punch_count: 0,
+    total_work_hours: 0,
+    leave_count: 0,
+    rest_day_count: 0,
+    personal_leave_count: 0,
+    annual_leave_count: 0,
+  }
+  const extra = Array.from(liveHourStats.value.byEmployee.values()).reduce(
+    (total, hours) => total + hours,
+    0,
+  )
+  if (extra <= 0) return base
+  return {
+    ...base,
+    total_work_hours: roundHours(base.total_work_hours + extra, 2),
+  }
+})
+const departmentHours = computed<AttendanceDepartmentStat[]>(() => {
+  const base = dashboard.value?.department_hours ?? []
+  const byDepartment = liveHourStats.value.byDepartment
+  if (byDepartment.size === 0) return base
+  const rows = base.map((row) => {
+    const extra = byDepartment.get(row.department_id)?.hours ?? 0
+    if (extra <= 0) return row
+    return {
+      ...row,
+      total_hours: roundHours((row.total_hours || 0) + extra, 2),
+    }
+  })
+  const knownIds = new Set(base.map((row) => row.department_id))
+  const recordsByDept = new Map<string | null, AttendanceManagementRecord>()
+  for (const record of dashboard.value?.records ?? []) {
+    if (!recordsByDept.has(record.department_id)) {
+      recordsByDept.set(record.department_id, record)
+    }
+  }
+  for (const [departmentId, extra] of byDepartment) {
+    if (knownIds.has(departmentId) || extra.hours <= 0) continue
+    const sample = recordsByDept.get(departmentId)
+    if (!sample) continue
+    rows.push({
+      department_id: departmentId,
+      department_name: sample.department_name,
+      total_hours: roundHours(extra.hours, 2),
+      employee_count: extra.employeeIds.size,
+    })
+  }
+  rows.sort(
+    (a, b) =>
+      (b.total_hours || 0) - (a.total_hours || 0) ||
+      a.department_name.localeCompare(b.department_name, 'zh-CN'),
+  )
+  return rows
+})
 const departmentLateStats = computed<AttendanceDepartmentStat[]>(
   () => dashboard.value?.department_late_stats ?? [],
 )
 const departmentAttendanceStats = computed<AttendanceDepartmentAttendanceStat[]>(
   () => dashboard.value?.department_attendance_stats ?? [],
 )
-const abnormalEmployees = computed<AttendanceAbnormalEmployee[]>(
-  () => dashboard.value?.abnormal_employees ?? [],
-)
-const ranking = computed<AttendanceRankingItem[]>(
-  () => dashboard.value?.work_hours_ranking ?? [],
-)
-const records = computed<AttendanceManagementRecord[]>(
-  () => dashboard.value?.records ?? [],
-)
+const abnormalEmployees = computed<AttendanceAbnormalEmployee[]>(() => {
+  const base = dashboard.value?.abnormal_employees ?? []
+  const byEmployee = liveHourStats.value.byEmployee
+  if (byEmployee.size === 0) return base
+  return base.map((row) => {
+    const extra = byEmployee.get(row.employee_id) ?? 0
+    return extra > 0 ? { ...row, work_hours: roundHours(row.work_hours + extra) } : row
+  })
+})
+const ranking = computed<AttendanceRankingItem[]>(() => {
+  const base = dashboard.value?.work_hours_ranking ?? []
+  const byEmployee = liveHourStats.value.byEmployee
+  if (byEmployee.size === 0) return base
+  const rows = new Map<string, AttendanceRankingItem>()
+  for (const item of base) {
+    const extra = byEmployee.get(item.employee_id) ?? 0
+    rows.set(item.employee_id, {
+      ...item,
+      work_hours: roundHours(item.work_hours + extra, 2),
+    })
+  }
+  const rawRecords = dashboard.value?.records ?? []
+  for (const [employeeId, extra] of byEmployee) {
+    if (rows.has(employeeId) || extra <= 0) continue
+    const record = rawRecords.find((row) => row.employee_id === employeeId)
+    if (!record) continue
+    const total = roundHours(record.work_hours + extra, 2)
+    if (total <= 0) continue
+    rows.set(employeeId, {
+      employee_id: employeeId,
+      employee_name: record.employee_name,
+      department_id: record.department_id,
+      department_name: record.department_name,
+      work_hours: total,
+    })
+  }
+  return Array.from(rows.values())
+    .filter((row) => row.work_hours > 0)
+    .sort(
+      (a, b) =>
+        b.work_hours - a.work_hours ||
+        a.employee_name.localeCompare(b.employee_name, 'zh-CN'),
+    )
+    .slice(0, 10)
+})
+const records = computed<AttendanceManagementRecord[]>(() => {
+  const base = dashboard.value?.records ?? []
+  const byEmployee = liveHourStats.value.byEmployee
+  if (byEmployee.size === 0) return base
+  return base.map((row) => {
+    const extra = byEmployee.get(row.employee_id) ?? 0
+    return extra > 0 ? { ...row, work_hours: roundHours(row.work_hours + extra) } : row
+  })
+})
 
 type DetailFilterKey =
   | 'work_date'
@@ -1114,6 +1247,9 @@ async function syncAndRefresh() {
 }
 
 onMounted(async () => {
+  liveTimer = setInterval(() => {
+    nowMs.value = Date.now()
+  }, LIVE_TICK_MS)
   const queryDate = typeof route.query.date === 'string' ? route.query.date : ''
   if (/^\d{4}-\d{2}-\d{2}$/.test(queryDate)) {
     selectedDate.value = queryDate
@@ -1124,6 +1260,13 @@ onMounted(async () => {
     document
       .getElementById('attendance-detail-section')
       ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+})
+
+onBeforeUnmount(() => {
+  if (liveTimer) {
+    clearInterval(liveTimer)
+    liveTimer = null
   }
 })
 </script>
