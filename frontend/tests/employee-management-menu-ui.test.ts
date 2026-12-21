@@ -9,6 +9,12 @@ import {
   visibleWorkspaceItems,
 } from '../src/navigation/workspaces.ts'
 import { resolveBreadcrumbNavigation } from '../src/navigation/breadcrumbs.ts'
+import { roleLabel } from '../src/views/profile/profilePresentation.ts'
+
+const employeeManagement = readFileSync(
+  fileURLToPath(new URL('../src/views/system/EmployeeManagement.vue', import.meta.url)),
+  'utf8',
+)
 
 const appShell = readFileSync(
   fileURLToPath(new URL('../src/components/AppShell.vue', import.meta.url)),
@@ -94,4 +100,12 @@ test('侧边栏渲染嵌套分组标题与缩进子菜单', () => {
   assert.match(appShell, /nav-group--sub/)
   assert.match(appShell, /nav-link--sub/)
   assert.match(appShell, /item\.children\?\.length/)
+})
+
+test('员工花名册角色列使用中文角色标签', () => {
+  assert.match(employeeManagement, /import \{ roleLabel \} from '@\/views\/profile\/profilePresentation'/)
+  assert.match(employeeManagement, /roleLabel\(name\)/)
+  assert.equal(roleLabel('employee'), '员工')
+  assert.equal(roleLabel('manager'), '主管')
+  assert.equal(roleLabel('department_leader'), '部门负责人')
 })

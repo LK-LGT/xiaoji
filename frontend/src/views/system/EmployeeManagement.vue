@@ -33,7 +33,7 @@
         <el-table-column prop="mobile" label="手机号" width="140" />
         <el-table-column prop="departmentName" label="归属组织" min-width="150" />
         <el-table-column prop="directLeaderName" label="直属负责人" width="130" />
-        <el-table-column label="角色" min-width="180"><template #default="{ row }"><div class="tag-list"><el-tag v-for="name in row.roleNames" :key="name" size="small" effect="plain">{{ name }}</el-tag></div></template></el-table-column>
+        <el-table-column label="角色" min-width="180"><template #default="{ row }"><div class="tag-list"><el-tag v-for="name in row.roleNames" :key="name" size="small" effect="plain">{{ roleLabel(name) }}</el-tag></div></template></el-table-column>
         <el-table-column label="状态" width="105"><template #default="{ row }"><el-tag :type="row.status === 1 ? 'success' : 'info'">{{ row.status === 1 ? '启用' : '禁用' }}</el-tag></template></el-table-column>
         <el-table-column label="安全" width="120"><template #default="{ row }"><span :class="row.forceChangePassword ? 'warning-text' : 'muted-text'">{{ row.forceChangePassword ? '待首次改密' : '正常' }}</span></template></el-table-column>
         <el-table-column label="操作" fixed="right" width="220">
@@ -85,6 +85,7 @@ import { ElMessage, ElMessageBox, type FormInstance, type FormRules, type Upload
 import { useRouter } from 'vue-router'
 import { changeUserStatus, downloadBlob, downloadUserImportTemplate, exportUsers, flattenDepartments, getSystemOptions, getUsers, importUsers, resetUserPassword, updateUser, type PageResult, type SystemOptions, type UserItem } from '@/api/system'
 import { useAutoQuery } from '@/composables/useAutoQuery'
+import { roleLabel } from '@/views/profile/profilePresentation'
 
 const router = useRouter()
 const loading = ref(false), saving = ref(false), drawerVisible = ref(false), importResultVisible = ref(false)
