@@ -52,3 +52,53 @@ export const getHrLedgerTable = (tableId: string, params: Record<string, unknown
 
 export const syncHrLedger = () =>
   http.post<unknown, HrLedgerSyncSummary>('/hr-ledger/sync', undefined, { timeout: 120000 })
+
+export interface HrAnalyticsBucket {
+  label: string
+  count: number
+}
+
+export interface HrAnalyticsDepartmentBucket {
+  name: string
+  count: number
+}
+
+export interface HrAnalyticsSummary {
+  total: number
+  active: number
+  probation: number
+  otherStatus: number
+  male: number
+  female: number
+  genderUnknown: number
+  averageAge: number | null
+  averageTenureYears: number | null
+  joinedLast90Days: number
+  joinedThisYear: number
+  topDepartmentCount: number
+  subDepartmentCount: number
+  knownBirthday: number
+  missingBirthday: number
+  knownEducation: number
+  missingEducation: number
+}
+
+export interface HrAnalyticsData {
+  source: {
+    tableId: string
+    tableName: string
+    totalRecords: number
+    lastSyncedAt: string | null
+  }
+  summary: HrAnalyticsSummary
+  statusDistribution: HrAnalyticsBucket[]
+  genderDistribution: HrAnalyticsBucket[]
+  constellations: HrAnalyticsBucket[]
+  ageRanges: HrAnalyticsBucket[]
+  educationDistribution: HrAnalyticsBucket[]
+  departments: HrAnalyticsDepartmentBucket[]
+  departmentDetails: HrAnalyticsDepartmentBucket[]
+}
+
+export const getHrAnalytics = () =>
+  http.get<unknown, HrAnalyticsData>('/hr-ledger/analytics')

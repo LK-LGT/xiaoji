@@ -24,6 +24,8 @@ declare module 'vue-router' {
     pageDescription?: string
     pageActionLabel?: string
     pageActionPath?: string
+    /** HR 统计分析 4 个页面共用 HrAnalytics 组件时的视图标识。 */
+    analyticsView?: 'dashboard' | 'constellations' | 'departments' | 'employment-status'
   }
 }
 
@@ -119,6 +121,7 @@ import AttendanceSyncManagement from '@/views/system/AttendanceSyncManagement.vu
 import AttendanceManagement from '@/views/system/AttendanceManagement.vue'
 import HeadcountRequests from '@/views/system/HeadcountRequests.vue'
 import HrLedger from '@/views/system/HrLedger.vue'
+import HrAnalytics from '@/views/system/HrAnalytics.vue'
 import ApprovalCenter from '@/views/system/ApprovalCenter.vue'
 import TodayTodo from '@/views/system/TodayTodo.vue'
 import PerformanceManagement from '@/views/system/PerformanceManagement.vue'
@@ -303,28 +306,17 @@ const router = createRouter({
     withAppShell('/system/dashboard', SystemDashboard, { permission: 'system:dashboard:view' }, '/dashboard'),
     // ★ 2026-12-21：HR 业务菜单扩展（今日待办 / 统计分析 / 人事日历 / 学历资质 / 薪酬绩效 / 行政事务）
     withAppShell('/system/todo', TodayTodo, { permission: 'system:dashboard:view' }),
-    withAppShell('/system/analytics/dashboard', HrModulePlaceholder, {
-      permission: 'system:dashboard:view',
-      pageTitle: '数据看板', pageEyebrow: 'HR ANALYTICS',
-      pageDescription: '汇总员工、考勤、入离职等人事核心指标的数据看板。',
-      pageActionLabel: '查看工作台首页', pageActionPath: '/system/dashboard',
+    withAppShell('/system/analytics/dashboard', HrAnalytics, {
+      permission: 'system:dashboard:view', analyticsView: 'dashboard',
     }),
-    withAppShell('/system/analytics/constellations', HrModulePlaceholder, {
-      permission: 'system:dashboard:view',
-      pageTitle: '星座分布', pageEyebrow: 'HR ANALYTICS',
-      pageDescription: '按星座统计员工分布；需先完善员工生日等信息后生成分布图。',
+    withAppShell('/system/analytics/constellations', HrAnalytics, {
+      permission: 'system:dashboard:view', analyticsView: 'constellations',
     }),
-    withAppShell('/system/analytics/departments', HrModulePlaceholder, {
-      permission: 'system:dashboard:view',
-      pageTitle: '部门人数分布', pageEyebrow: 'HR ANALYTICS',
-      pageDescription: '按部门统计在职人数与组织分布情况。',
-      pageActionLabel: '查看员工花名册', pageActionPath: '/system/employees',
+    withAppShell('/system/analytics/departments', HrAnalytics, {
+      permission: 'system:dashboard:view', analyticsView: 'departments',
     }),
-    withAppShell('/system/analytics/employment-status', HrModulePlaceholder, {
-      permission: 'system:dashboard:view',
-      pageTitle: '在职状态统计', pageEyebrow: 'HR ANALYTICS',
-      pageDescription: '统计在职、试用、离职等员工状态分布。',
-      pageActionLabel: '查看员工花名册', pageActionPath: '/system/employees',
+    withAppShell('/system/analytics/employment-status', HrAnalytics, {
+      permission: 'system:dashboard:view', analyticsView: 'employment-status',
     }),
     withAppShell('/system/hr-calendar', HrModulePlaceholder, {
       permission: 'system:dashboard:view',

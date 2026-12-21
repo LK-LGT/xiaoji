@@ -18,6 +18,11 @@ from ...core.observability import log_exception, safe_exception_text
 from ...dependencies import get_current_user
 from ...domain.models import Employee, HrLedgerRecord, HrLedgerTable
 from ...services.access_control import PermissionAction, build_access_context
+from ...services.hr_analytics import (
+    ROSTER_TABLE_ID,
+    ROSTER_TABLE_NAME,
+    build_hr_analytics,
+)
 from ...services.hr_ledger_sync import (
     DEFAULT_TABLE_SPECS,
     list_table_metadata,
@@ -41,6 +46,31 @@ def _ensure_access(db: Session, current_user: Employee) -> None:
     context = build_access_context(db, current_user)
     if not context.has_permission(PermissionAction.VIEW_HR_LEDGER):
         raise HTTPException(status_code=403, detail="无权访问人事台账")
+
+
+@router.get("/analytics")
+async def get_hr_analytics(
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
+) -> dict:
+    """基于员工在职花名册的统计分析（数据看板/星座/部门/在职状态共用）。"""
+    _ensure_access(db, current_user)
+    table = db.get(HrLedgerTable, ROSTER_TABLE_ID)
+    rows = (
+        db.execute(
+            select(HrLedgerRecord)
+            .where(HrLedgerRecord.table_id == ROSTER_TABLE_ID)
+            .order_by(HrLedgerRecord.sort_index.asc(), HrLedgerRecord.id.asc())
+        )
+        .scalars()
+        .all()
+    )
+    analytics = build_hr_analytics(
+        [row.data or {} for row in rows],
+        table_name=table.name if table else ROSTER_TABLE_NAME,
+        last_synced_at=table.last_synced_at if table else None,
+    )
+    return _ok(analytics)
 
 
 @router.get("/tables")

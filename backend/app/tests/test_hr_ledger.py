@@ -184,6 +184,7 @@ def test_only_hr_and_admin_have_hr_ledger_access(client, org):
         assert client.get(f"{BASE}/tables", headers=headers).status_code == 403
         assert client.get(f"{BASE}/tables/tblA", headers=headers).status_code == 403
         assert client.post(f"{BASE}/sync", headers=headers).status_code == 403
+        assert client.get(f"{BASE}/analytics", headers=headers).status_code == 403
 
 
 def test_hr_ledger_tables_detail_search_pagination_and_sync(client, org, db, monkeypatch):
@@ -256,3 +257,138 @@ def test_bitable_pagination_stops_when_has_more_false_even_with_page_token():
     assert len(records) == 1
     assert len(fields) == 1
     assert len(client.calls) == 2
+
+
+
+def test_hr_analytics_aggregates_roster_distributions():
+    from datetime import date
+
+    from backend.app.services.hr_analytics import build_hr_analytics, constellation_of
+
+    rows = [
+        {
+            "员工状态": "在职",
+            "所属部门": "仓储部-广州分部-发货组",
+            "性别": "女",
+            "出生日期": "1990-01-15",
+            "学历": "大专",
+            "入职日期": "2020-01-01",
+            "年龄": "36",
+        },
+        {
+            "员工状态": "试用期",
+            "所属部门": "仓储部-包装组",
+            "性别": "男",
+            "出生日期": "2000-02-19",
+            "学历": "本科",
+            "入职日期": "2026-12-01",
+            "年龄": "26",
+        },
+        {
+            "员工状态": "在职",
+            "所属部门": "运营中心-直播部",
+            "性别": "女",
+            "出生日期": "1985-12-22",
+            "学历": "",
+            "入职日期": "2018-06-01",
+        },
+        {"员工状态": "", "所属部门": "", "性别": "", "出生日期": "", "学历": "", "入职日期": ""},
+    ]
+    data = build_hr_analytics(
+        rows,
+        table_name="员工在职花名册",
+        last_synced_at=None,
+        today=date(2026, 12, 21),
+    )
+    summary = data["summary"]
+    assert summary["total"] == 4
+    assert summary["active"] == 2
+    assert summary["probation"] == 1
+    assert summary["otherStatus"] == 1
+    assert (summary["male"], summary["female"], summary["genderUnknown"]) == (1, 2, 1)
+    assert (summary["knownBirthday"], summary["missingBirthday"]) == (3, 1)
+    assert summary["averageAge"] == 34.0
+    assert summary["joinedLast90Days"] == 1
+    assert summary["joinedThisYear"] == 1
+    assert summary["topDepartmentCount"] == 2
+    assert summary["subDepartmentCount"] == 3
+    assert summary["knownEducation"] == 2
+    assert summary["missingEducation"] == 2
+
+    departments = {item["name"]: item["count"] for item in data["departments"]}
+    assert departments == {"仓储部": 2, "运营中心": 1, "未填写": 1}
+    details = {item["name"]: item["count"] for item in data["departmentDetails"]}
+    assert details["仓储部-广州分部-发货组"] == 1
+    assert details["仓储部-包装组"] == 1
+
+    constellations = {item["label"]: item["count"] for item in data["constellations"]}
+    assert len(constellations) == 12
+    assert constellations["摩羯座"] == 2
+    assert constellations["双鱼座"] == 1
+    assert sum(constellations.values()) == 3
+
+    education = {item["label"]: item["count"] for item in data["educationDistribution"]}
+    assert education == {"大专": 1, "本科": 1, "未填写": 2}
+    statuses = {item["label"]: item["count"] for item in data["statusDistribution"]}
+    assert statuses["在职"] == 2 and statuses["试用期"] == 1 and statuses["未填写"] == 1
+
+    # 星座边界：12/22 起摩羯，1/19 摩羯，1/20 起水瓶，12/21 射手
+    assert constellation_of(12, 22) == "摩羯座"
+    assert constellation_of(1, 19) == "摩羯座"
+    assert constellation_of(1, 20) == "水瓶座"
+    assert constellation_of(12, 21) == "射手座"
+    assert constellation_of(3, 21) == "白羊座"
+
+
+def test_hr_analytics_api_returns_roster_statistics(client, org, db):
+    table_id = "tbltFhKQCJMTnjQi"
+    db.add(
+        HrLedgerTable(
+            table_id=table_id,
+            name="员工在职花名册",
+            columns=["员工状态", "所属部门", "性别", "出生日期", "学历", "入职日期"],
+            record_count=2,
+            sort_order=1,
+        )
+    )
+    db.add_all(
+        [
+            HrLedgerRecord(
+                table_id=table_id,
+                record_id="rec1",
+                sort_index=0,
+                data={
+                    "员工状态": "在职",
+                    "所属部门": "商品中心-买手部",
+                    "性别": "女",
+                    "出生日期": "1992-04-03",
+                    "学历": "本科",
+                    "入职日期": "2024-01-01",
+                },
+            ),
+            HrLedgerRecord(
+                table_id=table_id,
+                record_id="rec2",
+                sort_index=1,
+                data={
+                    "员工状态": "试用期",
+                    "所属部门": "商品中心-买手部",
+                    "性别": "男",
+                    "出生日期": "",
+                    "学历": "大专",
+                    "入职日期": "2026-12-01",
+                },
+            ),
+        ]
+    )
+    db.commit()
+
+    resp = client.get(f"{BASE}/analytics", headers=_headers("E_HR"))
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["source"]["tableName"] == "员工在职花名册"
+    assert data["summary"]["total"] == 2
+    assert data["summary"]["active"] == 1
+    assert data["summary"]["probation"] == 1
+    assert data["summary"]["missingBirthday"] == 1
+    assert data["departments"][0] == {"name": "商品中心", "count": 2}
