@@ -593,11 +593,11 @@ class Settings(BaseSettings):
     # ─────────────────────────────────────────────────────────────
     # ★ 人事部每日考勤异常日报（2026-12-18）
     #
-    # 每日定时把当日全部人员的迟到/早退/缺卡/旷工推送给人事部
+    # 每天早上 9 点把前一天全部人员的迟到/早退/缺卡/旷工推送给人事部
     # （飞书卡片 + 系统通知中心）。默认关闭，确认后开启。
     # ─────────────────────────────────────────────────────────────
     attendance_hr_daily_notice_enabled: bool = False
-    attendance_hr_daily_notice_hour: int = 18
+    attendance_hr_daily_notice_hour: int = 9
     attendance_hr_daily_notice_minute: int = 0
     attendance_hr_daily_notice_catchup_days: int = 2
     attendance_hr_daily_notice_max_attempts: int = 3

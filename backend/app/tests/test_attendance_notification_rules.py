@@ -252,22 +252,28 @@ def test_hr_daily_retry_and_missing_open_id(db):
     }
 
 
-def test_hr_daily_scheduler_due_dates_respect_hour_and_catchup(db, monkeypatch):
+def test_hr_daily_scheduler_pushes_previous_day_at_nine(db, monkeypatch):
     from backend.app.services import attendance_hr_daily_notice_scheduler as scheduler
 
     _seed_hr(db)
-    monkeypatch.setattr(scheduler.settings, "attendance_hr_daily_notice_hour", 18)
+    monkeypatch.setattr(scheduler.settings, "attendance_hr_daily_notice_hour", 9)
+    monkeypatch.setattr(scheduler.settings, "attendance_hr_daily_notice_minute", 0)
     monkeypatch.setattr(scheduler.settings, "attendance_hr_daily_notice_catchup_days", 1)
     monkeypatch.setattr(scheduler.settings, "attendance_hr_daily_notice_enabled", False)
-    assert scheduler.run_once(now=datetime(2026, 12, 10, 17, 59), db=db)["status"] == "disabled"
-    # 客户端注入时穿透开关；未到点不处理
-    assert scheduler.due_dates(datetime(2026, 12, 10, 17, 59), db=db) == []
-    assert scheduler.due_dates(datetime(2026, 12, 10, 18, 0), db=db) == [DAY]
+    assert scheduler.run_once(now=datetime(2026, 12, 11, 8, 59), db=db)["status"] == "disabled"
+    # 未到 9 点不处理；到点后处理前一天 12-10，而不是当天 12-11
+    assert scheduler.due_dates(datetime(2026, 12, 11, 8, 59), db=db) == []
+    assert scheduler.due_dates(datetime(2026, 12, 11, 9, 0), db=db) == [DAY]
     client = FakeClient()
-    result = scheduler.run_once(now=datetime(2026, 12, 10, 18, 0), db=db, client=client)
+    result = scheduler.run_once(now=datetime(2026, 12, 11, 9, 0), db=db, client=client)
     assert result["status"] == "ok"
+    assert result["dates"] == ["2026-12-10"]
     assert result["results"][0]["sent"] == 2
-    assert scheduler.due_dates(datetime(2026, 12, 10, 18, 1), db=db) == []
+    assert scheduler.due_dates(datetime(2026, 12, 11, 9, 1), db=db) == []
+
+    # catchup：次日仍可补跑前一天，已处理过的日期不重复
+    monkeypatch.setattr(scheduler.settings, "attendance_hr_daily_notice_catchup_days", 2)
+    assert scheduler.due_dates(datetime(2026, 12, 12, 9, 0), db=db) == [date(2026, 12, 11)]
 
 
 def test_weekly_notice_includes_leave_direct_link_and_skips_disputed(db):

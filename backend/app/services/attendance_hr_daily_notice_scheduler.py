@@ -1,7 +1,7 @@
 """人事部每日考勤异常日报调度器（2026-12-18）。
 
 - 60 秒 tick，业务本地 UTC+8；
-- 每天 ``attendance_hr_daily_notice_hour:minute`` 之后处理当天；
+- 每天 ``attendance_hr_daily_notice_hour:minute``（默认 09:00）之后处理**前一天**；
 - 失败的在 ``max_attempts`` 内自动重试；``catchup_days`` 内补跑错过的日期；
 - 分布式锁保证多实例只有一个在发；
 - 开关关闭时 ``run_once`` 不会调用任何飞书接口。
@@ -93,17 +93,17 @@ def _already_done(db, work_date: date) -> bool:
 
 
 def due_dates(now: datetime, *, db) -> list[date]:
-    """当前时刻应处理的日期（当天到点后 + catchup 补跑，已全部终态的跳过）。"""
+    """当前时刻应处理的日期：每天到点后处理前一天，``catchup`` 补跑更早日期。"""
     hour = int(settings.attendance_hr_daily_notice_hour)
     minute = int(settings.attendance_hr_daily_notice_minute)
     catchup = max(1, int(settings.attendance_hr_daily_notice_catchup_days))
     dates: list[date] = []
     for offset in range(catchup):
-        day = now.date() - timedelta(days=offset)
+        work_date = now.date() - timedelta(days=offset + 1)
         if offset == 0 and (now.hour, now.minute) < (hour, minute):
             continue
-        if not _already_done(db, day):
-            dates.append(day)
+        if not _already_done(db, work_date):
+            dates.append(work_date)
     return dates
 
 
