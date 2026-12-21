@@ -120,6 +120,84 @@ def test_weekly_card_no_shift_has_no_times_or_late_text():
     assert "09:" not in text
 
 
+def test_weekly_card_lists_every_day_including_normal():
+    week = [
+        day(date(2026, 11, 16), "周一", "正常", abnormal=False, times="09:02 → 19:05"),
+        day(date(2026, 11, 17), "周二", "正常", abnormal=False, times="09:05 → 19:10"),
+        day(date(2026, 11, 18), "周三", "休息（免打卡）", abnormal=False),
+        day(date(2026, 11, 19), "周四", "正常", abnormal=False, times="09:00 → 19:00"),
+        day(date(2026, 11, 20), "周五", "正常", abnormal=False, times="09:01 → 19:02"),
+        day(date(2026, 11, 21), "周六", "休息（免打卡）", abnormal=False),
+        day(date(2026, 11, 22), "周日", "正常", abnormal=False, times="10:00 → 19:00"),
+    ]
+    card = build_attendance_weekly_card(
+        employee_name="张三",
+        start=date(2026, 11, 16),
+        end=date(2026, 11, 22),
+        absent_days=[],
+        counts={"rest": 2},
+        no_shift=False,
+        url="",
+        days=week,
+    )
+    text = flatten(card)
+
+    for expected in (
+        "11/16 周一 09:02 → 19:05 正常",
+        "11/17 周二 09:05 → 19:10 正常",
+        "11/18 周三 休息（免打卡）",
+        "11/19 周四 09:00 → 19:00 正常",
+        "11/20 周五 09:01 → 19:02 正常",
+        "11/21 周六 休息（免打卡）",
+        "11/22 周日 10:00 → 19:00 正常",
+    ):
+        assert expected in text
+    assert "上周考勤无异常" in text
+
+
+def test_weekly_card_fills_missing_days_without_records():
+    card = build_attendance_weekly_card(
+        employee_name="张三",
+        start=date(2026, 11, 16),
+        end=date(2026, 11, 22),
+        absent_days=[],
+        counts={},
+        no_shift=False,
+        url="",
+        days=[
+            day(date(2026, 11, 16), "周一", "正常", abnormal=False, times="09:00 → 18:00"),
+        ],
+    )
+    text = flatten(card)
+
+    assert "11/16 周一 09:00 → 18:00 正常" in text
+    assert "11/17 周二 无记录" in text
+    assert "11/22 周日 无记录" in text
+
+
+def test_weekly_card_lists_each_day_once_with_abnormal_and_leave():
+    card = build_attendance_weekly_card(
+        employee_name="张三",
+        start=date(2026, 11, 16),
+        end=date(2026, 11, 22),
+        absent_days=[day(date(2026, 11, 16), "周一", "迟到 18 分钟", times="09:18 → 19:20")],
+        counts={"late": 1, "leave": 1},
+        no_shift=False,
+        url="",
+        days=[
+            day(date(2026, 11, 16), "周一", "迟到 18 分钟", times="09:18 → 19:20"),
+            day(date(2026, 11, 17), "周二", "年假", abnormal=False),
+        ],
+        leave_days=[day(date(2026, 11, 17), "周二", "年假", abnormal=False)],
+    )
+    text = flatten(card)
+
+    assert text.count("11/16 周一") == 1
+    assert text.count("11/17 周二") == 1
+    assert "合计：" in text
+    assert "11/18 周三 无记录" in text
+
+
 # ---------------------------------------------------------------------------
 # 月卡
 # ---------------------------------------------------------------------------

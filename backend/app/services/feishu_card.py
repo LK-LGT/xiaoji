@@ -49,6 +49,8 @@ JSON 2.0 的 ``update_multi`` 只支持 true（共享卡片），默认也是 tr
 
 from __future__ import annotations
 
+from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from . import feishu_card_render
@@ -1980,6 +1982,28 @@ def _period_day_lines(absent_days: Any) -> list[str]:
     return [f"- {_md_day(day)}" for day in absent_days]
 
 
+_WEEKDAY_LABELS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def _weekly_day_rows(start: Any, end: Any, days: list[Any]) -> list[Any]:
+    """按 start..end 补齐每一自然日；当天没有判定数据时标成「无记录」。"""
+    by_date = {day.work_date: day for day in days}
+    rows: list[Any] = []
+    cursor = start
+    while cursor <= end:
+        row = by_date.get(cursor)
+        if row is None:
+            row = SimpleNamespace(
+                work_date=cursor,
+                weekday_label=_WEEKDAY_LABELS[cursor.weekday()],
+                times="",
+                label="无记录",
+            )
+        rows.append(row)
+        cursor += timedelta(days=1)
+    return rows
+
+
 def _attendance_web_button(url: str) -> dict[str, Any] | None:
     if not url:
         return None
@@ -2005,20 +2029,26 @@ def build_attendance_weekly_card(
     no_shift: bool,
     url: str = "",
     leave_days: Any = (),
+    days: Any = None,
 ) -> dict[str, Any]:
-    """每周打卡记录：列出异常日与请假/免打卡记录；全正常时退化成一句「无异常」。"""
+    """每周打卡记录：逐天列出周一至周日每天的打卡记录（含正常日/休息日），再汇总异常。"""
     leave_days = list(leave_days or [])
+    if days is None:
+        day_rows: list[Any] = []
+        seen: set[Any] = set()
+        for row in [*list(absent_days or []), *leave_days]:
+            if row.work_date in seen:
+                continue
+            seen.add(row.work_date)
+            day_rows.append(row)
+    else:
+        day_rows = _weekly_day_rows(start, end, list(days))
+
     lines = [
         f"{employee_name}，这是你上周（{_md_range(start, end)}）的打卡记录：",
         "",
     ]
-    if absent_days:
-        lines.extend(_period_day_lines(absent_days))
-    if leave_days:
-        if absent_days:
-            lines.append("")
-        lines.append("休假/免打卡记录：")
-        lines.extend(_period_day_lines(leave_days))
+    lines.extend(_period_day_lines(day_rows))
     if absent_days or leave_days:
         lines += ["", f"合计：{_md_totals(counts, no_shift=no_shift)}"]
         if counts.get("rest"):
@@ -2028,7 +2058,7 @@ def build_attendance_weekly_card(
             "「考勤异议 YYYY-MM-DD」提交补卡或异常申诉。"
         )
     else:
-        lines.append("上周考勤无异常，辛苦了。")
+        lines += ["", "上周考勤无异常，辛苦了。"]
 
     elements = [_markdown("\n".join(lines))]
     web = _attendance_web_button(url)

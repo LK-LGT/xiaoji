@@ -146,7 +146,7 @@ def test_failure_logs_warning_without_sensitive_values(db, caplog):
     assert "token=secret" not in message
 
 
-def test_weekly_card_lists_only_abnormal_days(db):
+def test_weekly_card_lists_every_day_with_abnormal_marked(db):
     add_employee(db, id="E1", open_id="ou_one")
     add_late_day(db, "E1", work_date=date(2026, 11, 16))
     client = FakeCardClient()
@@ -157,7 +157,9 @@ def test_weekly_card_lists_only_abnormal_days(db):
     body = str(card)
     assert "上周打卡记录" in body
     assert "11/16" in body
-    assert "11/17" not in body
+    assert "迟到" in body
+    assert "11/17 周二 无记录" in body
+    assert "11/22 周日 无记录" in body
 
 
 def test_period_summary_is_stored(db):

@@ -723,6 +723,7 @@ def _build_period_card(
             else ""
         ),
         leave_days=period.leave_days,
+        days=period.days,
     )
 
 
