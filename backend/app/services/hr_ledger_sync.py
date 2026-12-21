@@ -42,6 +42,21 @@ DEFAULT_TABLE_SPECS: tuple[dict[str, Any], ...] = (
 #: 落库前脱敏的列（完整值不写入业务库，也不进日志）。
 SENSITIVE_MASK_FIELDS = frozenset({"身份证号码", "银行卡号"})
 
+#: 申请类台账（转正申请/离职申请/招聘需求）支持按审批状态筛选。
+STATUS_FILTER_FIELD = "申请状态"
+STATUS_FILTER_TABLE_IDS = frozenset(
+    {"tblU0LEJtUNzx3Rz", "tblVFVdJqkOwXli8", "tbl5rTyguQ6HCbGs"}
+)
+STATUS_FILTER_OPTIONS: tuple[str, ...] = (
+    "审批中",
+    "已通过",
+    "已拒绝",
+    "已撤销",
+    "已删除",
+    "已终止",
+    "超时关闭",
+)
+
 #: 飞书多维表格字段类型：日期
 _FIELD_TYPE_DATE = 5
 

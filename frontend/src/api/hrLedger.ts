@@ -23,6 +23,7 @@ export interface HrLedgerTableDetail {
   total: number
   pageNo: number
   pageSize: number
+  statusOptions: string[]
   lastSyncedAt: string | null
   lastError: string
 }

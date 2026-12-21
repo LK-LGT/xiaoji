@@ -28,6 +28,9 @@ from ...services.hr_analytics import (
 )
 from ...services.hr_ledger_sync import (
     DEFAULT_TABLE_SPECS,
+    STATUS_FILTER_FIELD,
+    STATUS_FILTER_OPTIONS,
+    STATUS_FILTER_TABLE_IDS,
     list_table_metadata,
     sync_from_settings,
 )
@@ -144,6 +147,7 @@ async def list_hr_ledger_tables(
 async def get_hr_ledger_table(
     table_id: str,
     keyword: str | None = Query(None, max_length=100),
+    status: str | None = Query(None, max_length=50),
     pageNo: int = Query(1, ge=1),
     pageSize: int = Query(20, ge=1, le=200),
     db: Session = Depends(get_db),
@@ -171,6 +175,13 @@ async def get_hr_ledger_table(
             for row in rows
             if needle in " ".join(str(v) for v in (row.data or {}).values()).casefold()
         ]
+    status_value = (status or "").strip()
+    if status_value and table_id in STATUS_FILTER_TABLE_IDS:
+        rows = [
+            row
+            for row in rows
+            if str((row.data or {}).get(STATUS_FILTER_FIELD) or "").strip() == status_value
+        ]
     total = len(rows)
     start = (pageNo - 1) * pageSize
     page_rows = rows[start : start + pageSize]
@@ -195,6 +206,9 @@ async def get_hr_ledger_table(
             "total": total,
             "pageNo": pageNo,
             "pageSize": pageSize,
+            "statusOptions": (
+                list(STATUS_FILTER_OPTIONS) if table_id in STATUS_FILTER_TABLE_IDS else []
+            ),
             "lastSyncedAt": (
                 table.last_synced_at.isoformat()
                 if table and table.last_synced_at

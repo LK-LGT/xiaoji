@@ -235,6 +235,76 @@ def test_hr_ledger_tables_detail_search_pagination_and_sync(client, org, db, mon
     assert sync_resp.json()["data"]["status"] == "ok"
 
 
+def test_hr_ledger_status_filter_for_approval_tables(client, org, db):
+    table_id = "tblU0LEJtUNzx3Rz"
+    db.add(
+        HrLedgerTable(
+            table_id=table_id,
+            name="转正申请-自动数据",
+            columns=["申请编号", "申请状态", "申请人"],
+            record_count=3,
+            sort_order=4,
+        )
+    )
+    db.add_all(
+        [
+            HrLedgerRecord(
+                table_id=table_id,
+                record_id="rec1",
+                sort_index=1,
+                data={"申请编号": "A001", "申请状态": "审批中", "申请人": "张三"},
+            ),
+            HrLedgerRecord(
+                table_id=table_id,
+                record_id="rec2",
+                sort_index=2,
+                data={"申请编号": "A002", "申请状态": "审批中", "申请人": "李四"},
+            ),
+            HrLedgerRecord(
+                table_id=table_id,
+                record_id="rec3",
+                sort_index=3,
+                data={"申请编号": "A003", "申请状态": "已通过", "申请人": "王五"},
+            ),
+        ]
+    )
+    db.commit()
+
+    resp = client.get(
+        f"{BASE}/tables/{table_id}",
+        params={"status": "审批中", "pageNo": 1, "pageSize": 1},
+        headers=_headers("E_HR"),
+    )
+    assert resp.status_code == 200
+    body = resp.json()["data"]
+    assert body["total"] == 2
+    assert [item["recordId"] for item in body["records"]] == ["rec1"]
+    assert body["statusOptions"] == [
+        "审批中",
+        "已通过",
+        "已拒绝",
+        "已撤销",
+        "已删除",
+        "已终止",
+        "超时关闭",
+    ]
+
+    combined = client.get(
+        f"{BASE}/tables/{table_id}",
+        params={"status": "已通过", "keyword": "王五"},
+        headers=_headers("E_HR"),
+    )
+    assert combined.json()["data"]["total"] == 1
+    assert combined.json()["data"]["records"][0]["recordId"] == "rec3"
+
+    no_status = client.get(f"{BASE}/tables/{table_id}", headers=_headers("E_HR"))
+    assert no_status.json()["data"]["total"] == 3
+
+    other = client.get(f"{BASE}/tables/tbltFhKQCJMTnjQi", headers=_headers("E_HR"))
+    assert other.status_code == 200
+    assert other.json()["data"]["statusOptions"] == []
+
+
 def test_bitable_pagination_stops_when_has_more_false_even_with_page_token():
     from backend.app.services.feishu_table import FeishuTableReader
 

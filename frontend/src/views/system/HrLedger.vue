@@ -52,6 +52,18 @@
       />
       <el-button type="primary" @click="search">查询</el-button>
       <el-button @click="resetSearch">重置</el-button>
+      <label v-if="statusOptions.length" class="ledger-status-filter">
+        <span>状态</span>
+        <el-select
+          v-model="status"
+          clearable
+          placeholder="全部状态"
+          class="ledger-status-select"
+          @change="search"
+        >
+          <el-option v-for="item in statusOptions" :key="item" :label="item" :value="item" />
+        </el-select>
+      </label>
       <span v-if="activeMeta" class="muted-text ledger-meta">
         {{ activeMeta.name }} · 共 {{ detail.total }} 条 · 最近同步：{{ formatTime(activeMeta.lastSyncedAt) || '尚未同步' }}
       </span>
@@ -101,6 +113,7 @@ const syncing = ref(false)
 const tables = ref<HrLedgerTableMeta[]>([])
 const activeTableId = ref('')
 const keyword = ref('')
+const status = ref('')
 const pageNo = ref(1)
 const pageSize = 20
 const detail = reactive<HrLedgerTableDetail>({
@@ -111,11 +124,13 @@ const detail = reactive<HrLedgerTableDetail>({
   total: 0,
   pageNo: 1,
   pageSize,
+  statusOptions: [],
   lastSyncedAt: null,
   lastError: '',
 })
 
 const activeMeta = computed(() => tables.value.find((item) => item.tableId === activeTableId.value) || null)
+const statusOptions = computed(() => detail.statusOptions || [])
 const columns = computed(() => {
   if (detail.columns.length) return detail.columns
   const seen: string[] = []
@@ -129,7 +144,7 @@ const columns = computed(() => {
 const emptyText = computed(() => {
   if (!activeTableId.value) return '暂无数据表'
   if (!activeMeta.value?.lastSyncedAt) return '尚未同步，请点击「立即同步」'
-  return keyword.value.trim() ? '没有匹配的记录' : '该数据表暂无记录'
+  return keyword.value.trim() || status.value ? '没有匹配的记录' : '该数据表暂无记录'
 })
 
 function colWidth(col: string) {
@@ -157,6 +172,7 @@ async function loadDetail() {
   try {
     const data = await getHrLedgerTable(activeTableId.value, {
       keyword: keyword.value.trim() || undefined,
+      status: status.value || undefined,
       pageNo: pageNo.value,
       pageSize,
     })
@@ -183,6 +199,8 @@ async function refreshAll() {
 
 function handleTabChange() {
   keyword.value = ''
+  status.value = ''
+  detail.statusOptions = []
   pageNo.value = 1
   loadDetail()
 }
@@ -194,6 +212,7 @@ function search() {
 
 function resetSearch() {
   keyword.value = ''
+  status.value = ''
   pageNo.value = 1
   loadDetail()
 }
@@ -246,5 +265,15 @@ onMounted(refreshAll)
 }
 .ledger-table-wrap {
   overflow-x: auto;
+}
+.ledger-status-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+}
+.ledger-status-select {
+  width: 138px;
 }
 </style>
