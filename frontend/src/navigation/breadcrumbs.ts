@@ -74,6 +74,7 @@ const SECTION_TITLES: Record<string, string> = {
   '/system/employee-register': '入职办理',
   '/system/employees': '员工花名册',
   '/system/headcount-requests': '增员需求',
+  '/system/hr-ledger': '人事台账',
   '/system/employee-transfers': '转正/调动',
   '/system/employee-offboarding': '离职管理',
   '/system/attendance-management': '考勤管理',

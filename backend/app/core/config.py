@@ -602,6 +602,17 @@ class Settings(BaseSettings):
     attendance_hr_daily_notice_catchup_days: int = 2
     attendance_hr_daily_notice_max_attempts: int = 3
 
+    # ─────────────────────────────────────────────────────────────
+    # ★ 人事台账（飞书多维表格只读同步 → 前端人事台账页面，2026-12-21）
+    #
+    # 默认关闭；开启后按间隔读取多维表格全部数据表并落库，
+    # 前端「员工管理 → 人事台账」展示。手动「立即同步」不依赖该开关。
+    # ─────────────────────────────────────────────────────────────
+    hr_ledger_sync_enabled: bool = False
+    #: 飞书多维表格 app_token（base 链接里的 /base/{app_token}）
+    hr_ledger_app_token: str = ""
+    hr_ledger_sync_interval_minutes: int = 30
+
     @model_validator(mode="after")
     def _validate_auth_secret(self):
         """启动即校验认证密钥，避免弱密钥静默上线。"""

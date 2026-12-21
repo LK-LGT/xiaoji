@@ -1,0 +1,234 @@
+"""人事台账同步与 API 测试：归一化脱敏、单表失败隔离、权限与分页搜索。"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from backend.app.core.db import get_db
+from backend.app.domain.models import (
+    Base,
+    Department,
+    Employee,
+    HrDepartmentConfig,
+    HrLedgerRecord,
+    HrLedgerTable,
+    SystemAdmin,
+)
+from backend.app.main import app
+from backend.app.routes.auth import ROLE_UI_PERMISSIONS, _generate_token
+from backend.app.routes.v1 import hr_ledger as hr_ledger_routes_module
+from backend.app.services.hr_ledger_sync import (
+    mask_sensitive,
+    normalize_cell,
+    normalize_record,
+    sync_hr_ledger,
+)
+
+BASE = "/v1/hr-ledger"
+
+
+def _headers(employee_id: str) -> dict:
+    token, _ = _generate_token(employee_id, employee_id, 1)
+    return {"Authorization": f"Bearer {token}"}
+
+
+class FakeReader:
+    def __init__(self, tables: dict[str, list[dict]], failing: set[str] | None = None):
+        self.tables = tables
+        self.failing = failing or set()
+        self.field_calls: list[str] = []
+
+    def list_bitable_fields(self, app_token: str, table_id: str):
+        self.field_calls.append(table_id)
+        if table_id in self.failing:
+            raise RuntimeError("permission denied token=SECRET")
+        return [
+            {"field_name": "姓名", "type": 1},
+            {"field_name": "入职日期", "type": 5},
+            {"field_name": "身份证号码", "type": 1},
+        ]
+
+    def read_bitable_records(self, app_token: str, table_id: str):
+        if table_id in self.failing:
+            raise RuntimeError("permission denied token=SECRET")
+        return self.tables.get(table_id, [])
+
+
+@pytest.fixture()
+def db():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    yield session
+    session.close()
+    engine.dispose()
+
+
+@pytest.fixture()
+def client(db):
+    def override_db():
+        yield db
+
+    app.dependency_overrides[get_db] = override_db
+    with TestClient(app) as test_client:
+        yield test_client
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture()
+def org(db):
+    db.add_all(
+        [
+            Department(id="D_HR", name="人事行政部", active=True),
+            Department(id="D_BIZ", name="AI技术部", active=True, leader_id="E_LEADER"),
+            Department(id="D_OTHER", name="其他部门", active=True),
+        ]
+    )
+    db.add_all(
+        [
+            Employee(id="E_HR", name="人事专员", department_id="D_HR"),
+            Employee(id="E_ADMIN", name="系统管理员"),
+            Employee(id="E_LEADER", name="部门负责人", department_id="D_BIZ"),
+            Employee(id="E_EMP", name="普通员工", department_id="D_BIZ"),
+            Employee(id="E_MGR", name="主管", department_id="D_BIZ"),
+        ]
+    )
+    db.flush()
+    db.add(HrDepartmentConfig(department_id="D_HR", active=True))
+    db.add(SystemAdmin(employee_id="E_ADMIN", active=True))
+    db.commit()
+    return db
+
+
+def test_normalize_cell_and_sensitive_mask():
+    assert normalize_cell([{"text": "a"}, {"text": "b"}]) == "a、b"
+    assert normalize_cell([{"id": "ou_1", "name": "张三"}]) == "张三"
+    assert normalize_cell(1704038400000, 5) == "2024-01-01"
+    assert normalize_cell(["A", "B"]) == "A、B"
+    assert normalize_cell(True) == "是"
+    assert normalize_cell(3.0) == "3"
+    assert mask_sensitive("110101199001011234") == "1101**********1234"
+    assert mask_sensitive("1234") == "****"
+    record = normalize_record(
+        {"姓名": "张三", "身份证号码": "110101199001011234", "银行卡号": "6222021234567890123"}
+    )
+    assert record["姓名"] == "张三"
+    assert record["身份证号码"] == "1101**********1234"
+    assert "6222021234567890123" not in str(record)
+
+
+def test_sync_hr_ledger_isolates_table_failure_and_replaces_records(db):
+    specs = [
+        {"tableId": "tblA", "name": "表A", "sortOrder": 1},
+        {"tableId": "tblB", "name": "表B", "sortOrder": 2},
+    ]
+    reader = FakeReader(
+        {
+            "tblA": [
+                {
+                    "record_id": "rec1",
+                    "fields": {"姓名": "张三", "入职日期": 1704038400000, "身份证号码": "110101199001011234"},
+                },
+                {"record_id": "recEmpty", "fields": {"姓名": ""}},
+            ],
+            "tblB": [{"record_id": "rec2", "fields": {"姓名": "李四"}}],
+        },
+        failing={"tblB"},
+    )
+    summary = sync_hr_ledger(db, app_token="app", reader=reader, table_specs=specs)
+    assert summary["status"] == "partial"
+    assert summary["okCount"] == 1
+    assert summary["failedCount"] == 1
+    assert summary["totalRecords"] == 1
+
+    table_a = db.get(HrLedgerTable, "tblA")
+    assert table_a is not None and table_a.record_count == 1
+    assert "姓名" in table_a.columns and "入职日期" in table_a.columns
+    rows = db.execute(select(HrLedgerRecord).where(HrLedgerRecord.table_id == "tblA")).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].data["入职日期"] == "2024-01-01"
+    assert rows[0].data["身份证号码"] == "1101**********1234"
+    assert "身份证号码" in table_a.columns
+
+    table_b = db.get(HrLedgerTable, "tblB")
+    assert table_b is not None and table_b.record_count == 0
+    assert table_b.last_error
+    assert "SECRET" not in (table_b.last_error or "")
+
+    reader.failing.clear()
+    reader.tables["tblA"] = [
+        {"record_id": "rec9", "fields": {"姓名": "王五"}},
+    ]
+    summary2 = sync_hr_ledger(db, app_token="app", reader=reader, table_specs=specs)
+    assert summary2["status"] == "ok"
+    rows = db.execute(select(HrLedgerRecord).where(HrLedgerRecord.table_id == "tblA")).scalars().all()
+    assert [row.record_id for row in rows] == ["rec9"]
+    assert db.get(HrLedgerTable, "tblB").record_count == 1
+
+
+def test_only_hr_and_admin_have_hr_ledger_access(client, org):
+    assert "system:hr-ledger:view" in ROLE_UI_PERMISSIONS["hr"]
+    assert "system:hr-ledger:view" in ROLE_UI_PERMISSIONS["admin"]
+    for role in ("employee", "manager", "department_leader"):
+        assert "system:hr-ledger:view" not in ROLE_UI_PERMISSIONS.get(role, [])
+    for employee_id in ("E_EMP", "E_MGR", "E_LEADER"):
+        headers = _headers(employee_id)
+        assert client.get(f"{BASE}/tables", headers=headers).status_code == 403
+        assert client.get(f"{BASE}/tables/tblA", headers=headers).status_code == 403
+        assert client.post(f"{BASE}/sync", headers=headers).status_code == 403
+
+
+def test_hr_ledger_tables_detail_search_pagination_and_sync(client, org, db, monkeypatch):
+    reader = FakeReader(
+        {
+            "tbltFhKQCJMTnjQi": [
+                {"record_id": f"rec{i}", "fields": {"姓名": f"员工{i}", "岗位": "剪辑" if i % 2 else "运营"}}
+                for i in range(1, 4)
+            ]
+        }
+    )
+    sync_hr_ledger(
+        db,
+        app_token="app",
+        reader=reader,
+        table_specs=[{"tableId": "tbltFhKQCJMTnjQi", "name": "员工在职花名册", "sortOrder": 1}],
+    )
+
+    tables_resp = client.get(f"{BASE}/tables", headers=_headers("E_HR"))
+    assert tables_resp.status_code == 200
+    tables = tables_resp.json()["data"]["tables"]
+    assert len(tables) >= 11
+    roster = next(item for item in tables if item["tableId"] == "tbltFhKQCJMTnjQi")
+    assert roster["recordCount"] == 3
+    assert "姓名" in roster["columns"]
+
+    detail = client.get(
+        f"{BASE}/tables/tbltFhKQCJMTnjQi",
+        params={"keyword": "运营", "pageNo": 1, "pageSize": 1},
+        headers=_headers("E_HR"),
+    )
+    assert detail.status_code == 200
+    body = detail.json()["data"]
+    assert body["name"] == "员工在职花名册"
+    assert body["total"] == 1
+    assert body["records"][0]["fields"]["姓名"] == "员工2"
+
+    missing = client.get(f"{BASE}/tables/not-exist", headers=_headers("E_HR"))
+    assert missing.status_code == 404
+
+    monkeypatch.setattr(
+        hr_ledger_routes_module,
+        "sync_from_settings",
+        lambda session: {"status": "ok", "okCount": 1, "failedCount": 0, "totalRecords": 3},
+    )
+    sync_resp = client.post(f"{BASE}/sync", headers=_headers("E_ADMIN"))
+    assert sync_resp.status_code == 200
+    assert sync_resp.json()["data"]["status"] == "ok"

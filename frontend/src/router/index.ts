@@ -118,6 +118,7 @@ import FeishuSyncManagement from '@/views/system/FeishuSyncManagement.vue'
 import AttendanceSyncManagement from '@/views/system/AttendanceSyncManagement.vue'
 import AttendanceManagement from '@/views/system/AttendanceManagement.vue'
 import HeadcountRequests from '@/views/system/HeadcountRequests.vue'
+import HrLedger from '@/views/system/HrLedger.vue'
 import ApprovalCenter from '@/views/system/ApprovalCenter.vue'
 import TodayTodo from '@/views/system/TodayTodo.vue'
 import PerformanceManagement from '@/views/system/PerformanceManagement.vue'
@@ -393,6 +394,8 @@ const router = createRouter({
     withAppShell('/system/attendance-management', AttendanceManagement, { permission: 'system:attendance-management:view' }),
     // ★ 2026-12-21：增员需求（HR / 管理员审批端）
     withAppShell('/system/headcount-requests', HeadcountRequests, { permission: 'system:headcount-request:view' }),
+    // ★ 2026-12-21：人事台账（飞书多维表格同步展示，仅 HR / 管理员）
+    withAppShell('/system/hr-ledger', HrLedger, { permission: 'system:hr-ledger:view' }),
     withAppShell('/system/pan-verification', PanVerificationManagement, { permission: 'system:pan-verification:manage' }),
 
     // --- 争议处理 ---

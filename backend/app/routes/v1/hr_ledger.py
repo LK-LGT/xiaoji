@@ -1,0 +1,146 @@
+"""人事台账 API 路由（飞书多维表格同步展示）。
+
+权限：仅人事部（HR）与系统管理员可访问；其他角色接口 403 且菜单不可见。
+数据：由 ``hr_ledger_sync`` 从飞书多维表格只读同步落库，前端按数据表页签展示。
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ...core.db import get_db
+from ...core.observability import log_exception, safe_exception_text
+from ...dependencies import get_current_user
+from ...domain.models import Employee, HrLedgerRecord, HrLedgerTable
+from ...services.access_control import PermissionAction, build_access_context
+from ...services.hr_ledger_sync import (
+    DEFAULT_TABLE_SPECS,
+    list_table_metadata,
+    sync_from_settings,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(
+    prefix="/v1/hr-ledger",
+    tags=["hr-ledger"],
+    dependencies=[Depends(get_current_user)],
+)
+
+
+def _ok(data: Any) -> dict:
+    return {"code": 0, "data": data}
+
+
+def _ensure_access(db: Session, current_user: Employee) -> None:
+    context = build_access_context(db, current_user)
+    if not context.has_permission(PermissionAction.VIEW_HR_LEDGER):
+        raise HTTPException(status_code=403, detail="无权访问人事台账")
+
+
+@router.get("/tables")
+async def list_hr_ledger_tables(
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
+) -> dict:
+    _ensure_access(db, current_user)
+    return _ok({"tables": list_table_metadata(db)})
+
+
+@router.get("/tables/{table_id}")
+async def get_hr_ledger_table(
+    table_id: str,
+    keyword: str | None = Query(None, max_length=100),
+    pageNo: int = Query(1, ge=1),
+    pageSize: int = Query(20, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
+) -> dict:
+    _ensure_access(db, current_user)
+    table = db.get(HrLedgerTable, table_id)
+    spec = next((item for item in DEFAULT_TABLE_SPECS if item["tableId"] == table_id), None)
+    if table is None and spec is None:
+        raise HTTPException(status_code=404, detail="台账数据表不存在")
+
+    rows = (
+        db.execute(
+            select(HrLedgerRecord)
+            .where(HrLedgerRecord.table_id == table_id)
+            .order_by(HrLedgerRecord.sort_index.asc(), HrLedgerRecord.id.asc())
+        )
+        .scalars()
+        .all()
+    )
+    needle = (keyword or "").strip().casefold()
+    if needle:
+        rows = [
+            row
+            for row in rows
+            if needle in " ".join(str(v) for v in (row.data or {}).values()).casefold()
+        ]
+    total = len(rows)
+    start = (pageNo - 1) * pageSize
+    page_rows = rows[start : start + pageSize]
+
+    columns: list[str] = list(table.columns or []) if table else []
+    if not columns:
+        seen: set[str] = set()
+        for row in rows:
+            for key in (row.data or {}).keys():
+                if key not in seen:
+                    seen.add(key)
+                    columns.append(key)
+
+    return _ok(
+        {
+            "tableId": table_id,
+            "name": table.name if table else str(spec["name"]),  # type: ignore[index]
+            "columns": columns,
+            "records": [
+                {"recordId": row.record_id, "fields": row.data or {}} for row in page_rows
+            ],
+            "total": total,
+            "pageNo": pageNo,
+            "pageSize": pageSize,
+            "lastSyncedAt": (
+                table.last_synced_at.isoformat()
+                if table and table.last_synced_at
+                else None
+            ),
+            "lastError": (table.last_error or "") if table else "",
+        }
+    )
+
+
+@router.post("/sync")
+async def sync_hr_ledger_now(
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
+) -> dict:
+    _ensure_access(db, current_user)
+    try:
+        summary = sync_from_settings(db)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - 返回安全错误信息
+        log_exception(logger, "手动同步人事台账失败", exc=exc)
+        raise HTTPException(
+            status_code=502,
+            detail=f"同步人事台账失败：{safe_exception_text(exc)[:200]}",
+        ) from exc
+    logger.info(
+        "hr_ledger manual sync by=%s status=%s ok=%s failed=%s records=%s",
+        current_user.id,
+        summary.get("status"),
+        summary.get("okCount"),
+        summary.get("failedCount"),
+        summary.get("totalRecords"),
+    )
+    return _ok(summary)

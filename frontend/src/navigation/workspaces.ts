@@ -64,6 +64,7 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
         children: [
           { label: '员工花名册', path: '/system/employees', icon: '♙', permission: 'system:employee:view' },
           { label: '增员需求', path: '/system/headcount-requests', icon: '⊕', permission: 'system:headcount-request:view' },
+          { label: '人事台账', path: '/system/hr-ledger', icon: '▤', permission: 'system:hr-ledger:view' },
           { label: '入职办理', path: '/system/employee-register', icon: '+', permission: 'system:employee:register' },
           { label: '转正/调动', path: '/system/employee-transfers', icon: '⇄', permission: 'system:employee:view' },
           { label: '离职管理', path: '/system/employee-offboarding', icon: '⊖', permission: 'system:employee:view' },

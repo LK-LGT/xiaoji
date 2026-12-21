@@ -470,6 +470,15 @@ except Exception as e:
     traceback.print_exc()
 
 try:
+    from .routes.v1 import hr_ledger as hr_ledger_routes
+    app.include_router(hr_ledger_routes.router)
+    print("[APP] HR ledger router registered successfully")
+except Exception as e:
+    print(f"[APP] WARNING: Failed to register HR ledger router: {e}")
+    import traceback
+    traceback.print_exc()
+
+try:
     from .routes import department_confirm as department_confirm_routes
     app.include_router(department_confirm_routes.router)
     print("[APP] Department confirm/approval router registered successfully")
@@ -759,6 +768,15 @@ def _startup() -> None:
         start_attendance_hr_daily_notice()
     except Exception:
         logging.getLogger(__name__).exception("启动考勤异常日报失败")
+    try:
+        # ★ 人事台账同步（飞书多维表格只读 → 本地展示，2026-12-21）
+        # ⚠️ 默认关闭（``hr_ledger_sync_enabled``）。
+        from .services.hr_ledger_scheduler import (
+            start as start_hr_ledger_scheduler,
+        )
+        start_hr_ledger_scheduler()
+    except Exception:
+        logging.getLogger(__name__).exception("启动人事台账同步失败")
 
 
 @app.on_event("shutdown")
@@ -877,6 +895,13 @@ def _shutdown() -> None:
         stop_attendance_hr_daily_notice()
     except Exception:
         logging.getLogger(__name__).exception("停止考勤异常日报失败")
+    try:
+        from .services.hr_ledger_scheduler import (
+            stop as stop_hr_ledger_scheduler,
+        )
+        stop_hr_ledger_scheduler()
+    except Exception:
+        logging.getLogger(__name__).exception("停止人事台账同步失败")
 
 
 # ---------------------------------------------------------------------------

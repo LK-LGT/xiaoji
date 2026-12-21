@@ -248,6 +248,47 @@ class HeadcountRequestApproval(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
 
 
+class HrLedgerTable(Base):
+    """人事台账数据表（飞书多维表格同步元数据，2026-12-21）。
+
+    每个飞书多维表格的数据表落到这里一条元数据：表名、列顺序、记录数、
+    最近同步时间与失败原因。前端「人事台账」用它渲染页签与表格列。
+    """
+
+    __tablename__ = "hr_ledger_table"
+
+    table_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    columns: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    record_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_now, onupdate=_now, nullable=False
+    )
+
+
+class HrLedgerRecord(Base):
+    """人事台账记录（飞书多维表格一行 → 一条记录，字段值已归一化为展示文本）。"""
+
+    __tablename__ = "hr_ledger_record"
+    __table_args__ = (
+        UniqueConstraint("table_id", "record_id", name="uq_hr_ledger_record"),
+        Index("ix_hr_ledger_record_table_sort", "table_id", "sort_index"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    table_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("hr_ledger_table.table_id"), nullable=False
+    )
+    record_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    sort_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    data: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    synced_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+
+
 class Delegation(Base):
     """代理授权（主管请假/外出时的临时委托，P1-4）。
 

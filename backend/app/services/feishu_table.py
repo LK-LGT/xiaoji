@@ -167,6 +167,32 @@ class FeishuTableReader:
             raise classify_error(exc) from exc
         return list(data.get("items") or [])
 
+    def list_bitable_fields(
+        self, app_token: str, table_id: str
+    ) -> list[dict[str, Any]]:
+        """列出多维表格某个数据表的字段定义（含字段名、类型、顺序）。"""
+        if not app_token or not table_id:
+            raise FeishuTableError("缺少多维表格的 app_token 或 table_id")
+        items: list[dict[str, Any]] = []
+        page_token = ""
+        for _ in range(50):
+            params: dict[str, Any] = {"page_size": 100}
+            if page_token:
+                params["page_token"] = page_token
+            try:
+                data = self.client._request(
+                    "GET",
+                    f"/bitable/v1/apps/{app_token}/tables/{table_id}/fields",
+                    params=params,
+                )
+            except FeishuError as exc:
+                raise classify_error(exc) from exc
+            items.extend(data.get("items") or [])
+            page_token = str(data.get("page_token") or "")
+            if not page_token:
+                break
+        return items
+
     def read_bitable_records(
         self,
         app_token: str,

@@ -80,6 +80,8 @@ class PermissionAction(StrEnum):
     SUBMIT_HEADCOUNT_REQUEST = "submit_headcount_request"
     #: ★ 2026-12-21：增员需求 —— 审批（仅 HR / 管理员）。
     APPROVE_HEADCOUNT_REQUEST = "approve_headcount_request"
+    #: ★ 2026-12-21：人事台账（飞书多维表格同步展示，仅 HR / 管理员）。
+    VIEW_HR_LEDGER = "view_hr_ledger"
 
 
 @dataclass(frozen=True)
@@ -605,6 +607,8 @@ def build_access_context(db: Session, employee: Employee) -> AccessContext:
                 # ★ 2026-12-21：增员需求提交与审批。
                 PermissionAction.SUBMIT_HEADCOUNT_REQUEST,
                 PermissionAction.APPROVE_HEADCOUNT_REQUEST,
+                # ★ 2026-12-21：人事台账（仅 HR / 管理员）。
+                PermissionAction.VIEW_HR_LEDGER,
             }
         )
 
@@ -638,6 +642,8 @@ def build_access_context(db: Session, employee: Employee) -> AccessContext:
                 # ★ 2026-12-21：增员需求提交与审批。
                 PermissionAction.SUBMIT_HEADCOUNT_REQUEST,
                 PermissionAction.APPROVE_HEADCOUNT_REQUEST,
+                # ★ 2026-12-21：人事台账（仅 HR / 管理员）。
+                PermissionAction.VIEW_HR_LEDGER,
             }
         )
 

@@ -30,9 +30,10 @@ const HR_PERMISSIONS = [
   'system:employee:view',
   'system:employee:register',
   'system:headcount-request:view',
+  'system:hr-ledger:view',
 ]
 
-test('系统端「员工管理」收起为分组菜单，按顺序包含五个子菜单', () => {
+test('系统端「员工管理」收起为分组菜单，按顺序包含六个子菜单', () => {
   const system = availableWorkspaces(HR_PERMISSIONS)[0]
   assert.ok(system)
 
@@ -44,6 +45,7 @@ test('系统端「员工管理」收起为分组菜单，按顺序包含五个�
     [
       ['员工花名册', '/system/employees'],
       ['增员需求', '/system/headcount-requests'],
+      ['人事台账', '/system/hr-ledger'],
       ['入职办理', '/system/employee-register'],
       ['转正/调动', '/system/employee-transfers'],
       ['离职管理', '/system/employee-offboarding'],
@@ -86,6 +88,7 @@ test('分组子菜单路由可被访问守卫和面包屑识别', () => {
   assert.equal(canAccessPath('/system/employee-transfers'), true)
   assert.equal(resolveBreadcrumbNavigation({ path: '/system/employees' }).title, '员工花名册')
   assert.equal(resolveBreadcrumbNavigation({ path: '/system/headcount-requests' }).title, '增员需求')
+  assert.equal(resolveBreadcrumbNavigation({ path: '/system/hr-ledger' }).title, '人事台账')
   assert.equal(resolveBreadcrumbNavigation({ path: '/system/employee-register' }).title, '入职办理')
   assert.equal(resolveBreadcrumbNavigation({ path: '/system/employee-transfers' }).title, '转正/调动')
   assert.equal(resolveBreadcrumbNavigation({ path: '/system/employee-offboarding' }).title, '离职管理')
@@ -116,6 +119,7 @@ test('系统管理端菜单按业务分组收纳，不再大量平铺', () => {
     'performance:schemes:manage',
     'system:employee:view',
     'system:headcount-request:view',
+    'system:hr-ledger:view',
     'system:employee:register',
     'system:org:view',
     'system:department-module:manage',
@@ -144,7 +148,7 @@ test('系统管理端菜单按业务分组收纳，不再大量平铺', () => {
       ['今日待办', '/system/todo', undefined],
       ['统计分析', '', ['数据看板', '星座分布', '部门人数分布', '在职状态统计']],
       ['人事日历', '/system/hr-calendar', undefined],
-      ['员工管理', '', ['员工花名册', '增员需求', '入职办理', '转正/调动', '离职管理']],
+      ['员工管理', '', ['员工花名册', '增员需求', '人事台账', '入职办理', '转正/调动', '离职管理']],
       ['考勤与同步', '', ['考勤管理', '考勤同步', '飞书同步', '工作日规则']],
       ['学历资质', '', ['学历档案', '学历智能识别', '学历验证']],
       ['薪酬绩效', '', ['薪酬管理', '绩效管理', '考核方案管理', '绩效分析', '周报维度设置', '周报汇总', 'OKR']],
@@ -165,6 +169,7 @@ test('系统管理端菜单按业务分组收纳，不再大量平铺', () => {
     '/system/hr-calendar',
     '/system/employees',
     '/system/headcount-requests',
+    '/system/hr-ledger',
     '/system/employee-register',
     '/system/employee-transfers',
     '/system/employee-offboarding',

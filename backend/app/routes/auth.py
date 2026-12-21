@@ -287,6 +287,8 @@ ROLE_UI_PERMISSIONS: dict[str, list[str]] = {
         "system:attendance-management:view",
         # ★ 2026-12-21：增员需求管理（HR / 管理员端入口）
         "system:headcount-request:view",
+        # ★ 2026-12-21：人事台账（飞书多维表格同步展示，仅 HR / 管理员）
+        "system:hr-ledger:view",
         # ★ BP-1：百度网盘产出校验管理（授权 / 手动取数 / 查看快照与批次）
         # ⚠️ 独立权限位 —— 授权动作涉及第三方账号凭证，必须 HR/管理员专属。
         "system:pan-verification:manage",
@@ -325,6 +327,8 @@ ROLE_UI_PERMISSIONS: dict[str, list[str]] = {
         "system:attendance-management:view",
         # ★ 2026-12-21：增员需求管理（HR / 管理员端入口）
         "system:headcount-request:view",
+        # ★ 2026-12-21：人事台账（飞书多维表格同步展示，仅 HR / 管理员）
+        "system:hr-ledger:view",
         # ★ BP-1：百度网盘产出校验管理（授权 / 手动取数 / 查看快照与批次）
         # ⚠️ 管理员同 HR —— 授权动作涉及第三方账号凭证。
         "system:pan-verification:manage",
