@@ -109,3 +109,67 @@ test('员工花名册角色列使用中文角色标签', () => {
   assert.equal(roleLabel('manager'), '主管')
   assert.equal(roleLabel('department_leader'), '部门负责人')
 })
+
+test('系统管理端菜单按业务分组收纳，不再大量平铺', () => {
+  const allPermissions = [
+    'system:dashboard:view',
+    'performance:schemes:manage',
+    'system:employee:view',
+    'system:headcount-request:view',
+    'system:employee:register',
+    'system:org:view',
+    'system:department-module:manage',
+    'system:weekly-report:manage',
+    'weekly-report:summary:view',
+    'system:workday:view',
+    'system:audit:view',
+    'system:knowledge:view',
+    'system:feishu-sync:manage',
+    'system:attendance-management:view',
+    'system:pan-verification:manage',
+  ]
+  const system = availableWorkspaces(allPermissions).find((workspace) => workspace.id === 'system')
+  assert.ok(system)
+
+  const entries = visibleWorkspaceEntries(system, allPermissions)
+  assert.equal(entries[0].label, '管理工作台')
+  assert.equal(entries[0].path, '/system/dashboard')
+
+  const groups = entries.slice(1)
+  assert.deepEqual(
+    groups.map((group) => [group.label, group.path, group.children?.map((child) => child.label)]),
+    [
+      ['员工管理', '', ['员工花名册', '增员需求', '入职办理', '转正/调动', '离职管理']],
+      ['考勤与同步', '', ['考勤管理', '考勤同步', '飞书同步', '工作日规则']],
+      ['绩效与周报', '', ['考核方案管理', '绩效分析', '周报维度设置', '周报汇总']],
+      ['组织管理', '', ['部门/项目组', '部门功能板块']],
+      ['系统管理', '', ['AI 配置', '企业知识', '网盘校验', '审计日志']],
+    ],
+  )
+
+  const paths = visibleWorkspaceItems(system, allPermissions).map((item) => item.path)
+  assert.deepEqual(new Set(paths), new Set([
+    '/system/dashboard',
+    '/system/employees',
+    '/system/headcount-requests',
+    '/system/employee-register',
+    '/system/employee-transfers',
+    '/system/employee-offboarding',
+    '/system/attendance-management',
+    '/system/attendance-sync',
+    '/system/feishu-sync',
+    '/system/workday-rules',
+    '/system/performance-schemes',
+    '/system/performance-analytics',
+    '/system/weekly-report-settings',
+    '/weekly-report-summary',
+    '/system/orgs',
+    '/system/department-modules',
+    '/system/ai',
+    '/system/knowledge',
+    '/system/pan-verification',
+    '/system/audits',
+  ]))
+  const scheme = visibleWorkspaceItems(system, allPermissions).find((item) => item.path === '/system/performance-schemes')
+  assert.ok(scheme?.icon, '「考核方案管理」也应有图标，避免行首错位')
+})

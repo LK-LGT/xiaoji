@@ -62,33 +62,35 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgb(216 137 53 / 38%)
 .workspace-chevron { flex: 0 0 auto; margin-left: auto; color: #86a7ba; }
 .workspace-menu { min-width: 210px; }
 .workspace-menu__dot { width: 7px; height: 7px; margin-right: 10px; border-radius: 50%; background: var(--green); }
-.sidebar-nav { margin-top: 20px; }
-.nav-group { display: grid; gap: 3px; margin-top: 18px; }
-.nav-title { padding: 0 11px 7px; color: #7798ae; font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+.sidebar-nav { margin-top: 14px; }
+.nav-group { display: grid; gap: 2px; margin-top: 10px; }
+.nav-title { padding: 0 11px 5px; color: #7798ae; font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
 
 /*
- * ★ **动态板块分组**（2026-11-24）
+ * ★ **分组菜单**（动态板块 & 业务分组）
  *
- * ⚠️ **为什么板块名要做成分组标题**
- * 用户诉求：「在短视频板块下面，挂载子模块：剪辑工作量」
- * ⇒ 侧边栏要体现「板块 → 子模块」的层级
- * ⇒ 板块名做小标题，子模块缩进一级。
+ * ⚠️ **为什么统一缩进与字号**
+ * 分组子项、平铺项、动态板块子项若各自用不同的左边距/字号/图标宽度，
+ * 侧边栏会出现错位和节奏不一致（2026-12-21 用户反馈「菜单栏很乱」）。
+ * ⇒ 分组标题、分组子项、平铺项统一左边距 11px、图标槽位 18px、字号 13px；
+ *   分组之间用细分隔线区分，而不是靠加大缩进。
  */
-.nav-group--module { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgb(219 236 247 / 9%); }
+.nav-group--module, .nav-group--sub {
+  margin-top: 11px;
+  padding-top: 10px;
+  gap: 2px;
+  border-top: 1px solid rgb(219 236 247 / 9%);
+}
 .nav-title--module { color: #f0ac5c; letter-spacing: .06em; }
-.nav-link--module { padding-left: 22px; font-size: 12.5px; }
-.nav-link--module .nav-icon { width: 16px; font-size: 13px; }
+.nav-title--sub { color: #8ea9ba; letter-spacing: .08em; text-transform: none; }
+.nav-group--sub:has(.router-link-active) > .nav-title--sub { color: #d7e6ef; }
 
-/* 写死的嵌套菜单分组（如员工管理 → 员工花名册/增员需求/入职办理…） */
-.nav-group--sub { margin-top: 12px; gap: 3px; }
-.nav-title--sub { padding: 0 11px 4px; color: #8ea9ba; font-size: 11px; letter-spacing: .04em; text-transform: none; }
-.nav-link--sub { padding-left: 22px; font-size: 12.5px; }
-.nav-link--sub .nav-icon { width: 16px; font-size: 13px; }
-
-.nav-link { display: flex; align-items: center; gap: 11px; min-height: 39px; padding: 9px 11px; border: 1px solid transparent; border-radius: 9px; color: #b9cbd7; text-decoration: none; font-size: 13px; transition: .18s ease; }
+.nav-link { display: flex; align-items: center; gap: 10px; min-height: 35px; padding: 6px 11px; border: 1px solid transparent; border-radius: 9px; color: #b9cbd7; text-decoration: none; font-size: 13px; transition: .18s ease; }
 .nav-link:hover { color: #fff; background: rgb(120 175 210 / 10%); }
 .nav-link.router-link-active { color: #fff; border-color: rgb(216 137 53 / 25%); background: linear-gradient(90deg, rgb(216 137 53 / 20%), rgb(216 137 53 / 5%)); }
-.nav-icon { width: 18px; color: #85a8bc; text-align: center; font-size: 15px; }
+.nav-link--module, .nav-link--sub { padding-left: 11px; font-size: 13px; }
+.nav-icon { flex: 0 0 18px; width: 18px; color: #85a8bc; text-align: center; font-size: 14px; line-height: 1; }
+.nav-link--module .nav-icon, .nav-link--sub .nav-icon { width: 18px; font-size: 14px; }
 .router-link-active .nav-icon { color: #f0ac5c; }
 .nav-badge { min-width: 18px; height: 18px; margin-left: auto; padding: 0 5px; border-radius: 999px; color: white; background: #c34f36; font-size: 10px; font-weight: 800; line-height: 18px; text-align: center; }
 .sidebar-footer { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; margin-top: auto; padding: 17px 9px 0; border-top: 1px solid rgb(219 236 247 / 13%); color: #6f8ea2; font-size: 10px; white-space: nowrap; }

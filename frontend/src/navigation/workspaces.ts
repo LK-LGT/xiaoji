@@ -47,8 +47,7 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
     matches: ['/system', '/dashboard', '/weekly-report-summary'],
     items: [
       { label: '管理工作台', path: '/system/dashboard', icon: '▦', permission: 'system:dashboard:view' },
-      { label: '考核方案管理', path: '/system/performance-schemes', icon: '', permission: 'performance:schemes:manage' },
-      // ★ 2026-12-21：人事侧「员工管理」分组菜单（仅 HR / 管理员有权限）
+      // ★ 2026-12-21：系统端菜单按业务分组收纳，避免十余项平铺导致视觉混乱
       {
         label: '员工管理', path: '', icon: '♙', permission: '',
         children: [
@@ -59,7 +58,26 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
           { label: '离职管理', path: '/system/employee-offboarding', icon: '⊖', permission: 'system:employee:view' },
         ],
       },
-      { label: '部门/项目组', path: '/system/orgs', icon: '⌘', permission: 'system:org:view' },
+      {
+        label: '考勤与同步', path: '', icon: '◴', permission: '',
+        children: [
+          // ★ 2026-12-17：考勤管理独立板块 —— 仅人事部 / 系统管理员可见
+          { label: '考勤管理', path: '/system/attendance-management', icon: '◴', permission: 'system:attendance-management:view' },
+          { label: '考勤同步', path: '/system/attendance-sync', icon: '◷', permission: 'system:feishu-sync:manage' },
+          { label: '飞书同步', path: '/system/feishu-sync', icon: '⇄', permission: 'system:feishu-sync:manage' },
+          { label: '工作日规则', path: '/system/workday-rules', icon: '▣', permission: 'system:workday:view' },
+        ],
+      },
+      {
+        label: '绩效与周报', path: '', icon: '◈', permission: '',
+        children: [
+          { label: '考核方案管理', path: '/system/performance-schemes', icon: '◈', permission: 'performance:schemes:manage' },
+          { label: '绩效分析', path: '/system/performance-analytics', icon: '◫', permission: 'system:dashboard:view' },
+          { label: '周报维度设置', path: '/system/weekly-report-settings', icon: '▤', permission: 'system:weekly-report:manage' },
+          // ★ 周报汇总（2026-12-10）：HR / 管理员看全部门主管与员工周报提交情况
+          { label: '周报汇总', path: '/weekly-report-summary', icon: '▥', permission: 'weekly-report:summary:view' },
+        ],
+      },
       // ⚠️⚠️ **「角色管理」/「权限管理」已下线**（2026-11-26）
       //
       // ❌ **为什么下线**
@@ -86,23 +104,25 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
       // ⚠️ **路由仍在**（见 `router/index.ts`）—— 保留是为了
       //    ① 老链接不 404；② 直接访问时给出明确提示而不是白屏。
       //    但**菜单入口不再展示**。
-      // ★ 部门功能板块隔离（2026-11-21）
-      // ⚠️ **独立权限位**，不挂在 `system:org:view` 上 ——
-      //    「能看部门树」≠「能改板块开通范围」
-      { label: '部门功能板块', path: '/system/department-modules', icon: '◫', permission: 'system:department-module:manage' },
-      { label: '周报维度设置', path: '/system/weekly-report-settings', icon: '▤', permission: 'system:weekly-report:manage' },
-      // ★ 周报汇总（2026-12-10）：HR / 管理员看全部门主管与员工周报提交情况
-      { label: '周报汇总', path: '/weekly-report-summary', icon: '▦', permission: 'weekly-report:summary:view' },
-      { label: '工作日规则', path: '/system/workday-rules', icon: '◷', permission: 'system:workday:view' },
-      { label: '审计日志', path: '/system/audits', icon: '≡', permission: 'system:audit:view' },
-      { label: 'AI 配置', path: '/system/ai', icon: '✦', permission: 'system:dashboard:view' },
-      { label: '绩效分析', path: '/system/performance-analytics', icon: '◫', permission: 'system:dashboard:view' },
-      { label: '企业知识', path: '/system/knowledge', icon: '◎', permission: 'system:knowledge:view' },
-      { label: '飞书同步', path: '/system/feishu-sync', icon: '⇄', permission: 'system:feishu-sync:manage' },
-      { label: '考勤同步', path: '/system/attendance-sync', icon: '◷', permission: 'system:feishu-sync:manage' },
-      // ★ 2026-12-17：考勤管理独立板块 —— 仅人事部 / 系统管理员可见
-      { label: '考勤管理', path: '/system/attendance-management', icon: '◴', permission: 'system:attendance-management:view' },
-      { label: '网盘校验', path: '/system/pan-verification', icon: '⬓', permission: 'system:pan-verification:manage' },
+      {
+        label: '组织管理', path: '', icon: '⌘', permission: '',
+        children: [
+          { label: '部门/项目组', path: '/system/orgs', icon: '⌘', permission: 'system:org:view' },
+          // ★ 部门功能板块隔离（2026-11-21）
+          // ⚠️ **独立权限位**，不挂在 `system:org:view` 上 ——
+          //    「能看部门树」≠「能改板块开通范围」
+          { label: '部门功能板块', path: '/system/department-modules', icon: '◫', permission: 'system:department-module:manage' },
+        ],
+      },
+      {
+        label: '系统管理', path: '', icon: '✦', permission: '',
+        children: [
+          { label: 'AI 配置', path: '/system/ai', icon: '✦', permission: 'system:dashboard:view' },
+          { label: '企业知识', path: '/system/knowledge', icon: '◎', permission: 'system:knowledge:view' },
+          { label: '网盘校验', path: '/system/pan-verification', icon: '⬓', permission: 'system:pan-verification:manage' },
+          { label: '审计日志', path: '/system/audits', icon: '≡', permission: 'system:audit:view' },
+        ],
+      },
     ],
   },
   {
