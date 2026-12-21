@@ -12,7 +12,7 @@
  *
  * 发布新版本时改 VERSION 即可清掉旧缓存。
  */
-const VERSION = 'v1'
+const VERSION = '20261221-2'
 const SHELL_CACHE = `perf-shell-${VERSION}`
 const RUNTIME_CACHE = `perf-runtime-${VERSION}`
 const SHELL_ASSETS = [
