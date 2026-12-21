@@ -143,6 +143,15 @@ def test_normalize_lookup_fields_for_onboarding_table():
     assert record["入职部门"] == "总经办"
 
 
+def test_normalize_lookup_rich_text_tokens_are_joined_without_extra_separator():
+    raw = [
+        {"text": "别丽-尾部", "type": "text"},
+        {"text": ",", "type": "text"},
+        {"text": "段成英-跨境", "type": "text"},
+    ]
+    assert normalize_cell(raw, 19) == "别丽-尾部,段成英-跨境"
+
+
 def test_sync_hr_ledger_resolves_lookup_options_from_target_table(db):
     class LookupReader(FakeReader):
         def list_bitable_fields(self, app_token: str, table_id: str):

@@ -127,6 +127,10 @@ def normalize_cell(
             return option_map[text]
         return text
     if isinstance(value, list):
+        if value and all(
+            isinstance(item, dict) and item.get("type") == "text" for item in value
+        ):
+            return "".join(str(item.get("text") or "") for item in value).strip()
         parts: list[str] = []
         for item in value:
             text = normalize_cell(item, field_type, option_map)
