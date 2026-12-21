@@ -57,6 +57,16 @@
         </template>
       </aside>
     </div>
+
+    <div class="section-card onboarding-ledger">
+      <div class="section-header">
+        <div>
+          <h2>入职台账</h2>
+          <p>同步自飞书人事台账「待入职信息」与「入职资料台账」，可搜索查看待入职人员及入职材料办理进度。</p>
+        </div>
+      </div>
+      <HrLedgerTableView :tables="onboardingTables" />
+    </div>
   </section>
 </template>
 
@@ -64,6 +74,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { useRouter } from 'vue-router'
+import HrLedgerTableView from '@/components/HrLedgerTableView.vue'
 import { getSystemOptions, registerEmployee, type RegistrationResult, type SystemOptions } from '@/api/system'
 
 const router = useRouter()
@@ -121,4 +132,14 @@ async function copy(value: string) {
   ElMessage.success('已复制')
 }
 onMounted(load)
+const onboardingTables = [
+  { tableId: 'tblMyl24BprzaeL7', label: '待入职信息' },
+  { tableId: 'tbl8H3Un0b7Ymybl', label: '入职资料台账' },
+]
 </script>
+
+<style scoped>
+.onboarding-ledger {
+  margin-top: 16px;
+}
+</style>

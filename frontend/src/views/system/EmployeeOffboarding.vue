@@ -4,7 +4,7 @@
       <div>
         <span class="eyebrow">EMPLOYEE OFFBOARDING</span>
         <h1 class="page-title">离职管理</h1>
-        <p class="page-subtitle">员工离职办理、工作交接与账号停用记录。</p>
+        <p class="page-subtitle">员工离职办理、工作交接与账号停用记录，数据来自飞书人事台账。</p>
       </div>
       <el-button @click="router.push('/system/employees')">查看员工花名册</el-button>
     </div>
@@ -12,17 +12,22 @@
     <div class="section-card">
       <div class="section-header">
         <div>
-          <h2>功能建设中</h2>
-          <p>离职申请与交接流程将在这里统一办理；当前可在「员工花名册」中禁用离职员工账号并调整归属。</p>
+          <h2>离职申请与离职员工</h2>
+          <p>同步自飞书审批台账「离职申请-自动数据」与「员工离职」，支持按申请状态筛选和关键字搜索。</p>
         </div>
       </div>
-      <el-empty description="离职办理流程尚未配置，敬请期待" />
+      <HrLedgerTableView :tables="offboardingTables" />
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { useRouter } from 'vue-router'
+import HrLedgerTableView from '@/components/HrLedgerTableView.vue'
 
 const router = useRouter()
+const offboardingTables = [
+  { tableId: 'tblVFVdJqkOwXli8', label: '离职申请-自动数据' },
+  { tableId: 'tblnS3ZcbgvysBqi', label: '员工离职' },
+]
 </script>
