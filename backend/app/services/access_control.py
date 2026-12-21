@@ -76,6 +76,10 @@ class PermissionAction(StrEnum):
     #: 这些写操作会改变**全部门**的填报口径与参考分规则，
     #: 不是「登录了就能改」。授予：部门负责人（限本部门）、HR、系统管理员。
     MANAGE_DEPARTMENT_CONFIG = "manage_department_config"
+    #: ★ 2026-12-21：增员需求 —— 提交申请（仅 HR / 管理员）。
+    SUBMIT_HEADCOUNT_REQUEST = "submit_headcount_request"
+    #: ★ 2026-12-21：增员需求 —— 审批（仅 HR / 管理员）。
+    APPROVE_HEADCOUNT_REQUEST = "approve_headcount_request"
 
 
 @dataclass(frozen=True)
@@ -598,6 +602,9 @@ def build_access_context(db: Session, employee: Employee) -> AccessContext:
                 PermissionAction.MANAGE_KNOWLEDGE,
                 # ★ 2026-12-17：考勤管理独立板块（仅 HR / 管理员）。
                 PermissionAction.VIEW_ATTENDANCE_MANAGEMENT,
+                # ★ 2026-12-21：增员需求提交与审批。
+                PermissionAction.SUBMIT_HEADCOUNT_REQUEST,
+                PermissionAction.APPROVE_HEADCOUNT_REQUEST,
             }
         )
 
@@ -628,6 +635,9 @@ def build_access_context(db: Session, employee: Employee) -> AccessContext:
                 #   （与 HR 同口径 —— 前端菜单里 ``hr`` 与 ``admin``
                 #   都有 ``system:knowledge:view``）。
                 PermissionAction.MANAGE_KNOWLEDGE,
+                # ★ 2026-12-21：增员需求提交与审批。
+                PermissionAction.SUBMIT_HEADCOUNT_REQUEST,
+                PermissionAction.APPROVE_HEADCOUNT_REQUEST,
             }
         )
 

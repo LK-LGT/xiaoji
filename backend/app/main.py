@@ -461,6 +461,15 @@ except Exception as e:
     traceback.print_exc()
 
 try:
+    from .routes.v1 import headcount_requests as headcount_request_routes
+    app.include_router(headcount_request_routes.router)
+    print("[APP] Headcount request router registered successfully")
+except Exception as e:
+    print(f"[APP] WARNING: Failed to register headcount request router: {e}")
+    import traceback
+    traceback.print_exc()
+
+try:
     from .routes import department_confirm as department_confirm_routes
     app.include_router(department_confirm_routes.router)
     print("[APP] Department confirm/approval router registered successfully")

@@ -109,6 +109,7 @@ import EnterpriseKnowledge from '@/views/system/EnterpriseKnowledge.vue'
 import FeishuSyncManagement from '@/views/system/FeishuSyncManagement.vue'
 import AttendanceSyncManagement from '@/views/system/AttendanceSyncManagement.vue'
 import AttendanceManagement from '@/views/system/AttendanceManagement.vue'
+import HeadcountRequests from '@/views/system/HeadcountRequests.vue'
 import PanVerificationManagement from '@/views/system/PanVerificationManagement.vue'
 
 import SchemeFilling from '@/views/performance/SchemeFilling.vue'
@@ -313,6 +314,8 @@ const router = createRouter({
     withAppShell('/system/attendance-sync', AttendanceSyncManagement, { permission: 'system:feishu-sync:manage' }),
     // ★ 2026-12-17：考勤管理独立板块 —— 仅人事部 / 系统管理员可访问
     withAppShell('/system/attendance-management', AttendanceManagement, { permission: 'system:attendance-management:view' }),
+    // ★ 2026-12-21：增员需求（HR / 管理员审批端）
+    withAppShell('/system/headcount-requests', HeadcountRequests, { permission: 'system:headcount-request:view' }),
     withAppShell('/system/pan-verification', PanVerificationManagement, { permission: 'system:pan-verification:manage' }),
 
     // --- 争议处理 ---

@@ -194,6 +194,60 @@ class SystemAdmin(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
 
 
+class HeadcountRequest(Base):
+    """增员需求单（部门负责人/HR 提交，HR 或管理员审批）。"""
+
+    __tablename__ = "headcount_request"
+    __table_args__ = (
+        Index("ix_headcount_request_department_status", "department_id", "status"),
+        Index("ix_headcount_request_applicant", "applicant_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    request_no: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    department_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("department.id"), nullable=False
+    )
+    position: Mapped[str] = mapped_column(String(128), nullable=False)
+    headcount: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    requirements: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expected_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    priority: Mapped[str] = mapped_column(String(16), default="normal", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False, index=True)
+    applicant_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("employee.id"), nullable=False
+    )
+    decided_by: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("employee.id"), nullable=True
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_now, onupdate=_now, nullable=False
+    )
+
+
+class HeadcountRequestApproval(Base):
+    """增员需求审批流转记录（提交 / 通过 / 驳回 / 撤销）。"""
+
+    __tablename__ = "headcount_request_approval"
+    __table_args__ = (
+        Index("ix_headcount_request_approval_request", "request_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    request_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("headcount_request.id"), nullable=False
+    )
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    operator_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("employee.id"), nullable=False
+    )
+    comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+
+
 class Delegation(Base):
     """代理授权（主管请假/外出时的临时委托，P1-4）。
 

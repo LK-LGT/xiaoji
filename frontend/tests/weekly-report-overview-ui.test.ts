@@ -232,7 +232,7 @@ test('weekly-report-summary resolves to the authorized workspace', () => {
 test('department_leader, hr and admin roles grant weekly-report:summary:view', () => {
   const anchor = authPy.indexOf('ROLE_UI_PERMISSIONS')
   assert.notEqual(anchor, -1, 'auth.py 必须有 ROLE_UI_PERMISSIONS')
-  const roleBlock = authPy.slice(anchor, anchor + 5000)
+  const roleBlock = authPy.slice(anchor, anchor + 8000)
   for (const role of ['department_leader', 'hr', 'admin']) {
     const match = roleBlock.match(new RegExp(`"${role}":\\s*\\[([\\s\\S]*?)\\]`))
     assert.ok(match, `ROLE_UI_PERMISSIONS 必须有 ${role} 角色`)

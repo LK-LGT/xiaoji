@@ -45,6 +45,8 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
       { label: '考核方案管理', path: '/system/performance-schemes', icon: '', permission: 'performance:schemes:manage' },
       { label: '员工注册', path: '/system/employee-register', icon: '+', permission: 'system:employee:register' },
       { label: '员工管理', path: '/system/employees', icon: '♙', permission: 'system:employee:view' },
+      // ★ 2026-12-21：增员需求（HR / 管理员审批端入口）
+      { label: '增员需求', path: '/system/headcount-requests', icon: '⊕', permission: 'system:headcount-request:view' },
       { label: '部门/项目组', path: '/system/orgs', icon: '⌘', permission: 'system:org:view' },
       // ⚠️⚠️ **「角色管理」/「权限管理」已下线**（2026-11-26）
       //
