@@ -125,6 +125,98 @@ def test_normalize_cell_and_sensitive_mask():
     assert "6222021234567890123" not in str(record)
 
 
+def test_normalize_lookup_fields_for_onboarding_table():
+    fields = {
+        "入职编号": "1",
+        "入职人员姓名": {"users": [{"id": "ou_1", "name": "张三"}]},
+        "入职日期": [1704038400000],
+        "入职部门": ["opt5mtvFM8"],
+    }
+    record = normalize_record(
+        fields,
+        {"入职人员姓名": 19, "入职日期": 19, "入职部门": 19},
+        {"入职部门": {"opt5mtvFM8": "总经办"}},
+    )
+    assert record["入职编号"] == "1"
+    assert record["入职人员姓名"] == "张三"
+    assert record["入职日期"] == "2024-01-01"
+    assert record["入职部门"] == "总经办"
+
+
+def test_sync_hr_ledger_resolves_lookup_options_from_target_table(db):
+    class LookupReader(FakeReader):
+        def list_bitable_fields(self, app_token: str, table_id: str):
+            self.field_calls.append(table_id)
+            if table_id == "tblOnboard":
+                return [
+                    {"field_id": "f_no", "field_name": "入职编号", "type": 1005},
+                    {
+                        "field_id": "f_person",
+                        "field_name": "入职人员姓名",
+                        "type": 19,
+                        "property": {
+                            "target_field": "f_roster_person",
+                            "filter_info": {"target_table": "tblRoster"},
+                        },
+                    },
+                    {
+                        "field_id": "f_date",
+                        "field_name": "入职日期",
+                        "type": 19,
+                        "property": {
+                            "target_field": "f_roster_date",
+                            "filter_info": {"target_table": "tblRoster"},
+                        },
+                    },
+                    {
+                        "field_id": "f_dept",
+                        "field_name": "入职部门",
+                        "type": 19,
+                        "property": {
+                            "target_field": "f_roster_dept",
+                            "filter_info": {"target_table": "tblRoster"},
+                        },
+                    },
+                ]
+            if table_id == "tblRoster":
+                return [
+                    {"field_id": "f_roster_person", "field_name": "人员", "type": 11},
+                    {"field_id": "f_roster_date", "field_name": "入职日期", "type": 5},
+                    {
+                        "field_id": "f_roster_dept",
+                        "field_name": "所属部门",
+                        "type": 3,
+                        "property": {"options": [{"id": "opt5mtvFM8", "name": "总经办"}]},
+                    },
+                ]
+            return []
+
+    reader = LookupReader(
+        {
+            "tblOnboard": [
+                {
+                    "record_id": "rec1",
+                    "fields": {
+                        "入职编号": "1",
+                        "入职人员姓名": {"users": [{"id": "ou_1", "name": "杨飞"}]},
+                        "入职日期": [1704038400000],
+                        "入职部门": ["opt5mtvFM8"],
+                    },
+                }
+            ]
+        }
+    )
+    summary = sync_hr_ledger(
+        db, reader=reader, app_token="app", table_specs=[{"tableId": "tblOnboard", "name": "入职资料台账", "sortOrder": 1}]
+    )
+    assert summary["status"] == "ok"
+    assert summary["okCount"] == 1
+    row = db.scalars(select(HrLedgerRecord).where(HrLedgerRecord.table_id == "tblOnboard")).one()
+    assert row.data["入职人员姓名"] == "杨飞"
+    assert row.data["入职日期"] == "2024-01-01"
+    assert row.data["入职部门"] == "总经办"
+
+
 def test_sync_hr_ledger_isolates_table_failure_and_replaces_records(db):
     specs = [
         {"tableId": "tblA", "name": "表A", "sortOrder": 1},

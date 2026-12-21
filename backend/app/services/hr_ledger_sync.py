@@ -57,8 +57,14 @@ STATUS_FILTER_OPTIONS: tuple[str, ...] = (
     "超时关闭",
 )
 
-#: 飞书多维表格字段类型：日期
+#: 飞书多维表格字段类型：日期 / 查找引用
 _FIELD_TYPE_DATE = 5
+_FIELD_TYPE_LOOKUP = 19
+
+
+def _looks_like_ms_timestamp(value: int | float) -> bool:
+    """毫秒时间戳的合理区间（约 1973 ~ 5138 年），用于识别查找引用里的日期数组。"""
+    return 100_000_000_000 <= abs(float(value)) < 100_000_000_000_000
 
 
 def _now() -> datetime:
@@ -92,50 +98,129 @@ def _format_timestamp(value: Any) -> str:
     return dt.strftime("%Y-%m-%d %H:%M")
 
 
-def normalize_cell(value: Any, field_type: int | None = None) -> str:
+def normalize_cell(
+    value: Any,
+    field_type: int | None = None,
+    option_map: dict[str, str] | None = None,
+) -> str:
     """把飞书多维表格单元格归一化成前端可展示的文本。
 
     不输出 dict/list 的 repr —— 人员、多选、附件、公式等结构化值统一取
-    可读名称并以顿号拼接。
+    可读名称并以顿号拼接。查找引用（type=19）可能是人员对象、日期数组或
+    选项 ID 数组，分别还原成姓名、日期文本与选项名称。
     """
     if value is None:
         return ""
-    if field_type == _FIELD_TYPE_DATE:
+    if field_type == _FIELD_TYPE_DATE and isinstance(value, (int, float)) and not isinstance(value, bool):
         return _format_timestamp(value)
     if isinstance(value, bool):
         return "是" if value else "否"
     if isinstance(value, (int, float)):
+        if _looks_like_ms_timestamp(value):
+            return _format_timestamp(value)
         if isinstance(value, float) and value.is_integer():
             return str(int(value))
         return str(value)
     if isinstance(value, str):
-        return value.strip()
+        text = value.strip()
+        if option_map and text in option_map:
+            return option_map[text]
+        return text
     if isinstance(value, list):
         parts: list[str] = []
         for item in value:
-            text = normalize_cell(item)
+            text = normalize_cell(item, field_type, option_map)
             if text:
                 parts.append(text)
         return "、".join(parts)
     if isinstance(value, dict):
+        users = value.get("users")
+        if isinstance(users, list):
+            parts: list[str] = []
+            for user in users:
+                text = normalize_cell(user)
+                if text:
+                    parts.append(text)
+            return "、".join(parts)
         for key in ("text", "name", "link", "value"):
             if key in value and value[key] not in (None, ""):
-                return normalize_cell(value[key])
+                return normalize_cell(value[key], field_type, option_map)
         return ""
     return str(value).strip()
 
 
 def normalize_record(
-    fields: dict[str, Any], field_types: dict[str, int] | None = None
+    fields: dict[str, Any],
+    field_types: dict[str, int] | None = None,
+    field_options: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, str]:
     """归一化一行记录；敏感列做脱敏。"""
     types = field_types or {}
+    options = field_options or {}
     result: dict[str, str] = {}
     for key, value in fields.items():
         if key in SENSITIVE_MASK_FIELDS:
-            result[key] = mask_sensitive(normalize_cell(value, types.get(key)))
+            result[key] = mask_sensitive(
+                normalize_cell(value, types.get(key), options.get(key))
+            )
         else:
-            result[key] = normalize_cell(value, types.get(key))
+            result[key] = normalize_cell(value, types.get(key), options.get(key))
+    return result
+
+
+def _options_from_field_def(field_def: dict[str, Any]) -> dict[str, str]:
+    """从字段定义里取单选/多选选项的 id -> 名称映射。"""
+    raw_options = (field_def.get("property") or {}).get("options") or []
+    mapping: dict[str, str] = {}
+    if not isinstance(raw_options, list):
+        return mapping
+    for option in raw_options:
+        if not isinstance(option, dict):
+            continue
+        option_id = str(option.get("id") or "").strip()
+        option_name = str(option.get("name") or "").strip()
+        if option_id and option_name:
+            mapping[option_id] = option_name
+    return mapping
+
+
+def _field_options_from_defs(
+    reader: FeishuTableReader,
+    app_token: str,
+    field_defs: list[dict[str, Any]],
+    target_fields_cache: dict[str, list[dict[str, Any]]],
+) -> dict[str, dict[str, str]]:
+    """收集字段选项映射；查找引用字段从目标表的被引用字段取选项。"""
+    result: dict[str, dict[str, str]] = {}
+    for field_def in field_defs:
+        if not isinstance(field_def, dict):
+            continue
+        name = str(field_def.get("field_name") or "").strip()
+        if not name:
+            continue
+        mapping = _options_from_field_def(field_def)
+        if not mapping and field_def.get("type") == _FIELD_TYPE_LOOKUP:
+            prop = field_def.get("property") or {}
+            filter_info = prop.get("filter_info") or {}
+            target_table = str(filter_info.get("target_table") or "").strip()
+            target_field_id = str(prop.get("target_field") or "").strip()
+            if target_table and target_field_id:
+                if target_table not in target_fields_cache:
+                    try:
+                        target_fields_cache[target_table] = reader.list_bitable_fields(
+                            app_token, target_table
+                        )
+                    except Exception:  # noqa: BLE001 - 解析不到选项时保持原值
+                        target_fields_cache[target_table] = []
+                for target_field in target_fields_cache.get(target_table, []):
+                    if (
+                        isinstance(target_field, dict)
+                        and str(target_field.get("field_id") or "") == target_field_id
+                    ):
+                        mapping = _options_from_field_def(target_field)
+                        break
+        if mapping:
+            result[name] = mapping
     return result
 
 
@@ -173,6 +258,7 @@ def sync_hr_ledger(
     specs = list(table_specs or DEFAULT_TABLE_SPECS)
     synced_at = now or _now()
     results: list[dict[str, Any]] = []
+    target_fields_cache: dict[str, list[dict[str, Any]]] = {}
 
     for spec in specs:
         table_id = str(spec["tableId"])
@@ -185,6 +271,9 @@ def sync_hr_ledger(
                 field_defs = []
             records = reader.read_bitable_records(app_token, table_id)
             columns, field_types = _columns_from_fields(field_defs, records)
+            field_options = _field_options_from_defs(
+                reader, app_token, field_defs, target_fields_cache
+            )
 
             table = db.get(HrLedgerTable, table_id)
             if table is None:
@@ -213,7 +302,7 @@ def sync_hr_ledger(
                 record_id = str(
                     record.get("record_id") or record.get("id") or f"{table_id}-{index}"
                 )
-                data = normalize_record(raw_fields, field_types)
+                data = normalize_record(raw_fields, field_types, field_options)
                 if not any(str(v).strip() for v in data.values()):
                     continue
                 db.add(
