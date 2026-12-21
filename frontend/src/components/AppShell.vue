@@ -10,10 +10,10 @@
   <div class="app-shell">
       <aside class="sidebar" :class="{ 'sidebar--open': sidebarOpen }">
         <div class="brand">
-          <div class="brand-mark">成</div>
+          <div class="brand-mark">喜</div>
           <div class="brand-text">
-            <strong>成果计划</strong>
-            <span>工作闭环平台</span>
+            <strong>喜又人力资源智能体</strong>
+            <span>AI 人力资源工作台</span>
           </div>
           <button class="sidebar-close" type="button" aria-label="关闭导航" @click="sidebarOpen = false">×</button>
         </div>

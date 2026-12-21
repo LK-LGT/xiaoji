@@ -1,7 +1,7 @@
 <template>
   <main class="login-page">
     <div class="login-aside">
-      <div class="login-brand"><span class="brand-mark">成</span><strong>成果计划</strong></div>
+      <div class="login-brand"><span class="brand-mark">喜</span><strong>喜又人力资源智能体</strong></div>
       <div class="login-statement">
         <span class="eyebrow">PLANNING PLATFORM</span>
         <h1>让每一项计划，<br /><em>都有结果可追踪。</em></h1>

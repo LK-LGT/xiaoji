@@ -15,8 +15,8 @@ const appShell = read('src/components/AppShell.vue')
 const nginx = read('nginx.conf')
 
 test('manifest 声明可安装应用与中文字段', () => {
-  assert.equal(manifest.name, '成果计划系统')
-  assert.equal(manifest.short_name, '成果计划')
+  assert.equal(manifest.name, '喜又人力资源智能体')
+  assert.equal(manifest.short_name, '喜又人力资源')
   assert.equal(manifest.start_url, '/')
   assert.equal(manifest.scope, '/')
   assert.equal(manifest.display, 'standalone')

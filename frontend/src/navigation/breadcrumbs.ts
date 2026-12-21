@@ -368,7 +368,7 @@ export function resolveBreadcrumbNavigation(
 
   const currentNode = resolveNode(route.path, route.query, workspaceHome)
   if (!currentNode) {
-    return { title: '成果计划', breadcrumbs: [{ title: '成果计划' }] }
+    return { title: '喜又人力资源智能体', breadcrumbs: [{ title: '喜又人力资源智能体' }] }
   }
 
   const chain: NavigationNode[] = []

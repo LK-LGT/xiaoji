@@ -1,5 +1,5 @@
 /*
- * 成果计划系统 Service Worker
+ * 喜又人力资源智能体 Service Worker
  *
  * 目标只有一个：让应用可以「安装到桌面」，并在断网/弱网时还能打开外壳。
  * 不做离线业务：/api 与 /v1 一律走网络，避免把带权限的数据写进缓存。
@@ -12,7 +12,7 @@
  *
  * 发布新版本时改 VERSION 即可清掉旧缓存。
  */
-const VERSION = '20261221-2'
+const VERSION = '20261221-3'
 const SHELL_CACHE = `perf-shell-${VERSION}`
 const RUNTIME_CACHE = `perf-runtime-${VERSION}`
 const SHELL_ASSETS = [

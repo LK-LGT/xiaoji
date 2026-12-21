@@ -1,7 +1,7 @@
 <template>
   <main class="password-change-page">
     <section class="password-change-panel">
-      <div class="password-change-head"><span class="brand-mark">成</span><div><span class="eyebrow">ACCOUNT SECURITY</span><h1>首次登录，请修改密码</h1><p>当前账号使用统一初始密码。完成修改后才能进入业务工作台。</p></div></div>
+      <div class="password-change-head"><span class="brand-mark">喜</span><div><span class="eyebrow">ACCOUNT SECURITY</span><h1>首次登录，请修改密码</h1><p>当前账号使用统一初始密码。完成修改后才能进入业务工作台。</p></div></div>
       <el-form ref="formRef" :model="form" :rules="rules" label-position="top" @submit.prevent>
         <el-form-item label="初始密码" prop="oldPassword"><el-input v-model="form.oldPassword" type="password" show-password autocomplete="current-password" /></el-form-item>
         <el-form-item label="新密码" prop="newPassword"><el-input v-model="form.newPassword" type="password" show-password autocomplete="new-password" placeholder="至少8位，建议包含字母和数字" /></el-form-item>
