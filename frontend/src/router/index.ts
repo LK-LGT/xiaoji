@@ -18,6 +18,12 @@ declare module 'vue-router' {
     /** 任一命中即可访问（用于 HR / 部门负责人共用的页面）。 */
     permissions?: string[]
     passwordChange?: boolean
+    /** 通用人事占位页的展示文案（HrModulePlaceholder 读取）。 */
+    pageTitle?: string
+    pageEyebrow?: string
+    pageDescription?: string
+    pageActionLabel?: string
+    pageActionPath?: string
   }
 }
 
@@ -112,6 +118,10 @@ import FeishuSyncManagement from '@/views/system/FeishuSyncManagement.vue'
 import AttendanceSyncManagement from '@/views/system/AttendanceSyncManagement.vue'
 import AttendanceManagement from '@/views/system/AttendanceManagement.vue'
 import HeadcountRequests from '@/views/system/HeadcountRequests.vue'
+import ApprovalCenter from '@/views/system/ApprovalCenter.vue'
+import TodayTodo from '@/views/system/TodayTodo.vue'
+import PerformanceManagement from '@/views/system/PerformanceManagement.vue'
+import HrModulePlaceholder from '@/views/system/HrModulePlaceholder.vue'
 import PanVerificationManagement from '@/views/system/PanVerificationManagement.vue'
 
 import SchemeFilling from '@/views/performance/SchemeFilling.vue'
@@ -290,6 +300,69 @@ const router = createRouter({
 
     // --- 系统管理 ---
     withAppShell('/system/dashboard', SystemDashboard, { permission: 'system:dashboard:view' }, '/dashboard'),
+    // ★ 2026-12-21：HR 业务菜单扩展（今日待办 / 统计分析 / 人事日历 / 学历资质 / 薪酬绩效 / 行政事务）
+    withAppShell('/system/todo', TodayTodo, { permission: 'system:dashboard:view' }),
+    withAppShell('/system/analytics/dashboard', HrModulePlaceholder, {
+      permission: 'system:dashboard:view',
+      pageTitle: '数据看板', pageEyebrow: 'HR ANALYTICS',
+      pageDescription: '汇总员工、考勤、入离职等人事核心指标的数据看板。',
+      pageActionLabel: '查看工作台首页', pageActionPath: '/system/dashboard',
+    }),
+    withAppShell('/system/analytics/constellations', HrModulePlaceholder, {
+      permission: 'system:dashboard:view',
+      pageTitle: '星座分布', pageEyebrow: 'HR ANALYTICS',
+      pageDescription: '按星座统计员工分布；需先完善员工生日等信息后生成分布图。',
+    }),
+    withAppShell('/system/analytics/departments', HrModulePlaceholder, {
+      permission: 'system:dashboard:view',
+      pageTitle: '部门人数分布', pageEyebrow: 'HR ANALYTICS',
+      pageDescription: '按部门统计在职人数与组织分布情况。',
+      pageActionLabel: '查看员工花名册', pageActionPath: '/system/employees',
+    }),
+    withAppShell('/system/analytics/employment-status', HrModulePlaceholder, {
+      permission: 'system:dashboard:view',
+      pageTitle: '在职状态统计', pageEyebrow: 'HR ANALYTICS',
+      pageDescription: '统计在职、试用、离职等员工状态分布。',
+      pageActionLabel: '查看员工花名册', pageActionPath: '/system/employees',
+    }),
+    withAppShell('/system/hr-calendar', HrModulePlaceholder, {
+      permission: 'system:dashboard:view',
+      pageTitle: '人事日历', pageEyebrow: 'HR CALENDAR',
+      pageDescription: '展示员工入职、转正、生日、合同到期等人事节点。',
+      pageActionLabel: '查看考勤管理', pageActionPath: '/system/attendance-management',
+    }),
+    withAppShell('/system/education/records', HrModulePlaceholder, {
+      permission: 'system:dashboard:view',
+      pageTitle: '学历档案', pageEyebrow: 'EDUCATION & QUALIFICATION',
+      pageDescription: '集中维护员工学历、学位与资质证书档案。',
+    }),
+    withAppShell('/system/education/ocr', HrModulePlaceholder, {
+      permission: 'system:dashboard:view',
+      pageTitle: '学历智能识别', pageEyebrow: 'EDUCATION & QUALIFICATION',
+      pageDescription: '上传学历证书图片，智能识别并提取学历信息。',
+    }),
+    withAppShell('/system/education/verification', HrModulePlaceholder, {
+      permission: 'system:dashboard:view',
+      pageTitle: '学历验证', pageEyebrow: 'EDUCATION & QUALIFICATION',
+      pageDescription: '对员工学历证书信息进行核验与结果记录。',
+    }),
+    withAppShell('/system/compensation/salary', HrModulePlaceholder, {
+      permission: 'system:dashboard:view',
+      pageTitle: '薪酬管理', pageEyebrow: 'COMPENSATION',
+      pageDescription: '薪酬核算、薪资发放与调薪记录管理。',
+    }),
+    withAppShell('/system/performance-management', PerformanceManagement, { permission: 'system:dashboard:view' }),
+    withAppShell('/system/okr', HrModulePlaceholder, {
+      permission: 'system:dashboard:view',
+      pageTitle: 'OKR', pageEyebrow: 'OKR',
+      pageDescription: '目标（Objectives）与关键结果（Key Results）管理。',
+    }),
+    withAppShell('/system/approval-center', ApprovalCenter, { permission: 'system:dashboard:view' }),
+    withAppShell('/system/social-insurance', HrModulePlaceholder, {
+      permission: 'system:dashboard:view',
+      pageTitle: '社保公积金', pageEyebrow: 'SOCIAL INSURANCE',
+      pageDescription: '员工社保、公积金缴纳基数与缴纳记录管理。',
+    }),
     withAppShell('/system/employee-register', EmployeeRegister, { permission: 'system:employee:register' }),
     withAppShell('/system/employees', EmployeeManagement, { permission: 'system:employee:view' }, '/system/users'),
     withAppShell('/system/employee-transfers', EmployeeTransfers, { permission: 'system:employee:view' }),

@@ -23,9 +23,9 @@
     <div v-else>
       <div class="page-header">
         <div>
-          <span class="eyebrow">SYSTEM ADMINISTRATION</span>
-          <h1 class="page-title">系统管理工作台</h1>
-          <p class="page-subtitle">检查组织、员工、角色和权限配置是否完整，并快速进入对应维护页面。</p>
+          <span class="eyebrow">HR WORKBENCH</span>
+          <h1 class="page-title">工作台首页</h1>
+          <p class="page-subtitle">查看人事核心数据、配置风险与常用入口，快速进入对应维护页面。</p>
         </div>
         <el-button @click="load" :loading="loading">刷新数据</el-button>
       </div>

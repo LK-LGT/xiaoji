@@ -46,8 +46,19 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
     // `/weekly-report-summary` 是 HR / 主管共享页，同时挂在这两个工作区下
     matches: ['/system', '/dashboard', '/weekly-report-summary'],
     items: [
-      { label: '管理工作台', path: '/system/dashboard', icon: '▦', permission: 'system:dashboard:view' },
-      // ★ 2026-12-21：系统端菜单按业务分组收纳，避免十余项平铺导致视觉混乱
+      { label: '工作台首页', path: '/system/dashboard', icon: '▦', permission: 'system:dashboard:view' },
+      { label: '今日待办', path: '/system/todo', icon: '☑', permission: 'system:dashboard:view' },
+      // ★ 2026-12-21：按人事业务板块分组，新增统计分析 / 人事日历 / 学历资质 / 薪酬绩效 / 行政事务
+      {
+        label: '统计分析', path: '', icon: '◫', permission: '',
+        children: [
+          { label: '数据看板', path: '/system/analytics/dashboard', icon: '◫', permission: 'system:dashboard:view' },
+          { label: '星座分布', path: '/system/analytics/constellations', icon: '✦', permission: 'system:dashboard:view' },
+          { label: '部门人数分布', path: '/system/analytics/departments', icon: '▥', permission: 'system:dashboard:view' },
+          { label: '在职状态统计', path: '/system/analytics/employment-status', icon: '◉', permission: 'system:dashboard:view' },
+        ],
+      },
+      { label: '人事日历', path: '/system/hr-calendar', icon: '◷', permission: 'system:dashboard:view' },
       {
         label: '员工管理', path: '', icon: '♙', permission: '',
         children: [
@@ -69,13 +80,31 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
         ],
       },
       {
-        label: '绩效与周报', path: '', icon: '◈', permission: '',
+        label: '学历资质', path: '', icon: '▤', permission: '',
         children: [
+          { label: '学历档案', path: '/system/education/records', icon: '▤', permission: 'system:dashboard:view' },
+          { label: '学历智能识别', path: '/system/education/ocr', icon: '◎', permission: 'system:dashboard:view' },
+          { label: '学历验证', path: '/system/education/verification', icon: '✓', permission: 'system:dashboard:view' },
+        ],
+      },
+      {
+        label: '薪酬绩效', path: '', icon: '¥', permission: '',
+        children: [
+          { label: '薪酬管理', path: '/system/compensation/salary', icon: '¥', permission: 'system:dashboard:view' },
+          { label: '绩效管理', path: '/system/performance-management', icon: '★', permission: 'system:dashboard:view' },
           { label: '考核方案管理', path: '/system/performance-schemes', icon: '◈', permission: 'performance:schemes:manage' },
           { label: '绩效分析', path: '/system/performance-analytics', icon: '◫', permission: 'system:dashboard:view' },
           { label: '周报维度设置', path: '/system/weekly-report-settings', icon: '▤', permission: 'system:weekly-report:manage' },
           // ★ 周报汇总（2026-12-10）：HR / 管理员看全部门主管与员工周报提交情况
           { label: '周报汇总', path: '/weekly-report-summary', icon: '▥', permission: 'weekly-report:summary:view' },
+          { label: 'OKR', path: '/system/okr', icon: '◎', permission: 'system:dashboard:view' },
+        ],
+      },
+      {
+        label: '行政事务', path: '', icon: '▣', permission: '',
+        children: [
+          { label: '审批中心', path: '/system/approval-center', icon: '✓', permission: 'system:dashboard:view' },
+          { label: '社保公积金', path: '/system/social-insurance', icon: '▣', permission: 'system:dashboard:view' },
         ],
       },
       // ⚠️⚠️ **「角色管理」/「权限管理」已下线**（2026-11-26）

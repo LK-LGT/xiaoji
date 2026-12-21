@@ -215,7 +215,7 @@ test('非板块路径的面包屑不受影响', () => {
   assert.equal(nav.title, '员工花名册')
   assert.deepEqual(
     nav.breadcrumbs.map((item) => item.title),
-    ['管理工作台', '员工花名册'],
+    ['工作台首页', '员工花名册'],
   )
 })
 

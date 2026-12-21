@@ -23,7 +23,7 @@ interface NavigationNode {
 }
 
 const ROOT_NODES: Record<string, NavigationNode> = {
-  '/system/dashboard': { title: '管理工作台', path: '/system/dashboard' },
+  '/system/dashboard': { title: '工作台首页', path: '/system/dashboard' },
   '/department/dashboard': { title: '部门工作台', path: '/department/dashboard' },
   '/leader/workbench': { title: '直属领导工作台', path: '/leader/workbench' },
   '/employee/dashboard': { title: '员工工作台', path: '/employee/dashboard' },
@@ -55,11 +55,34 @@ function workspaceTitleForPath(homePath: string): string | undefined {
 }
 
 const SECTION_TITLES: Record<string, string> = {
+  '/system/todo': '今日待办',
+  '/system/analytics/dashboard': '数据看板',
+  '/system/analytics/constellations': '星座分布',
+  '/system/analytics/departments': '部门人数分布',
+  '/system/analytics/employment-status': '在职状态统计',
+  '/system/hr-calendar': '人事日历',
+  '/system/education/records': '学历档案',
+  '/system/education/ocr': '学历智能识别',
+  '/system/education/verification': '学历验证',
+  '/system/compensation/salary': '薪酬管理',
+  '/system/performance-management': '绩效管理',
+  '/system/performance-schemes': '考核方案管理',
+  '/system/performance-analytics': '绩效分析',
+  '/system/okr': 'OKR',
+  '/system/approval-center': '审批中心',
+  '/system/social-insurance': '社保公积金',
   '/system/employee-register': '入职办理',
   '/system/employees': '员工花名册',
   '/system/headcount-requests': '增员需求',
   '/system/employee-transfers': '转正/调动',
   '/system/employee-offboarding': '离职管理',
+  '/system/attendance-management': '考勤管理',
+  '/system/attendance-sync': '考勤同步',
+  '/system/feishu-sync': '飞书同步',
+  '/system/weekly-report-settings': '周报维度设置',
+  '/system/department-modules': '部门功能板块',
+  '/system/pan-verification': '网盘校验',
+  '/weekly-report-summary': '周报汇总',
   '/system/orgs': '部门/项目组',
   // ⚠️ **「角色管理」/「权限管理」已下线**（2026-11-26）——
   //    路由保留但指向「已下线说明页」⇒ 面包屑也该说清楚，

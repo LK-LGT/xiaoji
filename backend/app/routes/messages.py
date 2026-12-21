@@ -5,8 +5,9 @@ from sqlalchemy.orm import Session
 
 from ..core.db import get_db
 from ..dependencies import build_access_context_for_user, get_current_user
-from ..domain.models import Employee
+from ..domain.models import Employee, HeadcountRequest
 from ..domain.notification_models import Notification
+from ..services.access_control import PermissionAction
 from ..services.notification_service import now, serialize
 
 router = APIRouter(prefix="/v1/messages", tags=["消息"])
@@ -21,8 +22,18 @@ async def get_messages_summary(
     for row in rows:
         if row.message_type == "TODO" and row.route:
             badges[row.route] = badges.get(row.route, 0) + 1
+    todo_count = sum(r.message_type == "TODO" for r in rows)
+    # 「今日待办」菜单红点：所有未读待办都汇总到该入口（具体待办路由仍保留各自徽标）。
+    if todo_count:
+        badges["/system/todo"] = todo_count
+    # 「审批中心」菜单红点：当前仅统计有审批权限的 HR / 管理员可见的待审批增员需求。
+    context = build_access_context_for_user(current_user, db)
+    if context.has_permission(PermissionAction.APPROVE_HEADCOUNT_REQUEST):
+        pending_headcount = db.query(HeadcountRequest).filter_by(status="pending").count()
+        if pending_headcount:
+            badges["/system/approval-center"] = pending_headcount
     return {"code": 0, "data": {
-        "unreadCount": len(rows), "pendingTodoCount": sum(r.message_type == "TODO" for r in rows),
+        "unreadCount": len(rows), "pendingTodoCount": todo_count,
         "unreadNoticeCount": sum(r.message_type != "TODO" for r in rows),
         "menuBadges": badges,
         "unreadMessages": [serialize(r) for r in sorted(rows, key=lambda r: r.created_at, reverse=True)[:10]],

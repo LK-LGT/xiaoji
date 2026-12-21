@@ -132,16 +132,23 @@ test('系统管理端菜单按业务分组收纳，不再大量平铺', () => {
   assert.ok(system)
 
   const entries = visibleWorkspaceEntries(system, allPermissions)
-  assert.equal(entries[0].label, '管理工作台')
+  assert.equal(entries[0].label, '工作台首页')
   assert.equal(entries[0].path, '/system/dashboard')
+  assert.equal(entries[1].label, '今日待办')
+  assert.equal(entries[1].path, '/system/todo')
 
-  const groups = entries.slice(1)
   assert.deepEqual(
-    groups.map((group) => [group.label, group.path, group.children?.map((child) => child.label)]),
+    entries.map((entry) => [entry.label, entry.path, entry.children?.map((child) => child.label)]),
     [
+      ['工作台首页', '/system/dashboard', undefined],
+      ['今日待办', '/system/todo', undefined],
+      ['统计分析', '', ['数据看板', '星座分布', '部门人数分布', '在职状态统计']],
+      ['人事日历', '/system/hr-calendar', undefined],
       ['员工管理', '', ['员工花名册', '增员需求', '入职办理', '转正/调动', '离职管理']],
       ['考勤与同步', '', ['考勤管理', '考勤同步', '飞书同步', '工作日规则']],
-      ['绩效与周报', '', ['考核方案管理', '绩效分析', '周报维度设置', '周报汇总']],
+      ['学历资质', '', ['学历档案', '学历智能识别', '学历验证']],
+      ['薪酬绩效', '', ['薪酬管理', '绩效管理', '考核方案管理', '绩效分析', '周报维度设置', '周报汇总', 'OKR']],
+      ['行政事务', '', ['审批中心', '社保公积金']],
       ['组织管理', '', ['部门/项目组', '部门功能板块']],
       ['系统管理', '', ['AI 配置', '企业知识', '网盘校验', '审计日志']],
     ],
@@ -150,6 +157,12 @@ test('系统管理端菜单按业务分组收纳，不再大量平铺', () => {
   const paths = visibleWorkspaceItems(system, allPermissions).map((item) => item.path)
   assert.deepEqual(new Set(paths), new Set([
     '/system/dashboard',
+    '/system/todo',
+    '/system/analytics/dashboard',
+    '/system/analytics/constellations',
+    '/system/analytics/departments',
+    '/system/analytics/employment-status',
+    '/system/hr-calendar',
     '/system/employees',
     '/system/headcount-requests',
     '/system/employee-register',
@@ -159,10 +172,18 @@ test('系统管理端菜单按业务分组收纳，不再大量平铺', () => {
     '/system/attendance-sync',
     '/system/feishu-sync',
     '/system/workday-rules',
+    '/system/education/records',
+    '/system/education/ocr',
+    '/system/education/verification',
+    '/system/compensation/salary',
+    '/system/performance-management',
     '/system/performance-schemes',
     '/system/performance-analytics',
     '/system/weekly-report-settings',
     '/weekly-report-summary',
+    '/system/okr',
+    '/system/approval-center',
+    '/system/social-insurance',
     '/system/orgs',
     '/system/department-modules',
     '/system/ai',
@@ -172,4 +193,15 @@ test('系统管理端菜单按业务分组收纳，不再大量平铺', () => {
   ]))
   const scheme = visibleWorkspaceItems(system, allPermissions).find((item) => item.path === '/system/performance-schemes')
   assert.ok(scheme?.icon, '「考核方案管理」也应有图标，避免行首错位')
+})
+
+test('新增人事菜单均有路由与面包屑标题', () => {
+  assert.equal(resolveBreadcrumbNavigation({ path: '/system/todo' }).title, '今日待办')
+  assert.equal(resolveBreadcrumbNavigation({ path: '/system/approval-center' }).title, '审批中心')
+  assert.equal(resolveBreadcrumbNavigation({ path: '/system/education/records' }).title, '学历档案')
+  assert.equal(resolveBreadcrumbNavigation({ path: '/system/compensation/salary' }).title, '薪酬管理')
+  assert.equal(resolveBreadcrumbNavigation({ path: '/system/performance-management' }).title, '绩效管理')
+  assert.match(router, /\/system\/todo', TodayTodo, \{ permission: 'system:dashboard:view' \}/)
+  assert.match(router, /\/system\/approval-center', ApprovalCenter, \{ permission: 'system:dashboard:view' \}/)
+  assert.match(router, /\/system\/performance-management', PerformanceManagement, \{ permission: 'system:dashboard:view' \}/)
 })

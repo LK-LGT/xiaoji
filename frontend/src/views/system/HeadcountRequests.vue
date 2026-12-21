@@ -2,13 +2,13 @@
   <section class="page-panel" v-loading="loading">
     <div class="page-header">
       <div>
-        <span class="eyebrow">HEADCOUNT REQUEST</span>
-        <h1 class="page-title">增员需求</h1>
-        <p class="page-subtitle">人事部 / 系统管理员维护增员申请，记录审批流程与处理状态。</p>
+        <span class="eyebrow">{{ eyebrow }}</span>
+        <h1 class="page-title">{{ pageTitle }}</h1>
+        <p class="page-subtitle">{{ pageSubtitle }}</p>
       </div>
       <div class="toolbar">
         <el-button @click="loadAll">刷新</el-button>
-        <el-button v-if="options.canSubmit" type="primary" @click="openCreate">新建增员需求</el-button>
+        <el-button v-if="options.canSubmit && showCreate" type="primary" @click="openCreate">新建增员需求</el-button>
       </div>
     </div>
 
@@ -17,9 +17,10 @@
       <el-select v-model="filters.department_id" clearable filterable placeholder="申请部门">
         <el-option v-for="dept in options.departments" :key="dept.id" :label="dept.name" :value="dept.id" />
       </el-select>
-      <el-select v-model="filters.status" clearable placeholder="审批状态">
+      <el-select v-if="!lockStatus" v-model="filters.status" clearable placeholder="审批状态">
         <el-option v-for="item in statusOptions" :key="item.value" :label="item.label" :value="item.value" />
       </el-select>
+      <el-tag v-else type="warning" effect="plain">仅看待审批</el-tag>
       <el-button type="primary" @click="search">查询</el-button>
       <el-button @click="resetFilters">重置</el-button>
     </div>
@@ -58,7 +59,7 @@
       </el-table>
     </div>
     <div class="pagination-row">
-      <span>共 {{ page.total }} 条增员需求</span>
+      <span>共 {{ page.total }} 条{{ lockStatus ? '待审批事项' : '增员需求' }}</span>
       <el-pagination v-model:current-page="filters.pageNo" :page-size="filters.pageSize" layout="prev, pager, next" :total="page.total" @current-change="loadRequests" />
     </div>
 
@@ -169,6 +170,22 @@ import {
   type PageResult,
 } from '@/api/headcount'
 
+const props = withDefaults(defineProps<{
+  eyebrow?: string
+  pageTitle?: string
+  pageSubtitle?: string
+  initialStatus?: string
+  lockStatus?: boolean
+  showCreate?: boolean
+}>(), {
+  eyebrow: 'HEADCOUNT REQUEST',
+  pageTitle: '增员需求',
+  pageSubtitle: '人事部 / 系统管理员维护增员申请，记录审批流程与处理状态。',
+  initialStatus: '',
+  lockStatus: false,
+  showCreate: true,
+})
+
 const statusOptions = [
   { value: 'pending', label: '待审批' },
   { value: 'approved', label: '已通过' },
@@ -182,6 +199,7 @@ const options = reactive<HeadcountRequestOptions>({ departments: [], canSubmit: 
 const page = reactive<PageResult<HeadcountRequestItem>>({ records: [], total: 0, pageNo: 1, pageSize: 20 })
 const filters = reactive<{ keyword: string; department_id?: string; status?: string; pageNo: number; pageSize: number }>({
   keyword: '',
+  status: props.initialStatus || undefined,
   pageNo: 1,
   pageSize: 20,
 })
@@ -255,7 +273,7 @@ function search() {
 function resetFilters() {
   filters.keyword = ''
   filters.department_id = undefined
-  filters.status = undefined
+  filters.status = props.lockStatus ? (props.initialStatus || undefined) : undefined
   filters.pageNo = 1
   void loadRequests()
 }

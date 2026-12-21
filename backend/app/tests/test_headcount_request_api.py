@@ -16,6 +16,7 @@ from backend.app.domain.models import (
     HrDepartmentConfig,
     SystemAdmin,
 )
+from backend.app.domain.notification_models import Notification
 from backend.app.main import app
 from backend.app.routes.auth import ROLE_UI_PERMISSIONS, _generate_token
 
@@ -206,3 +207,25 @@ def test_admin_can_submit_and_approve(client, org):
     )
     assert approved.status_code == 200
     assert approved.json()["data"]["status"] == "approved"
+
+
+def test_message_summary_badges_for_todo_and_approval_center(client, org):
+    org.add(Notification(
+        id="N_TODO", employee_id="E_EMP", scene="T1", period="P", dedup_key="todo-1",
+        title="待办事项", content="请处理", message_type="TODO", route="/employee/day-plans",
+    ))
+    org.commit()
+
+    employee_summary = client.get("/v1/messages/summary", headers=_headers("E_EMP")).json()["data"]
+    assert employee_summary["menuBadges"]["/system/todo"] == 1
+    assert "/system/approval-center" not in employee_summary["menuBadges"]
+
+    created = client.post(BASE, json=_create_payload(), headers=_headers("E_HR"))
+    assert created.status_code == 200
+    hr_summary = client.get("/v1/messages/summary", headers=_headers("E_HR")).json()["data"]
+    assert hr_summary["menuBadges"]["/system/approval-center"] == 1
+
+    request_id = created.json()["data"]["id"]
+    assert client.post(f"{BASE}/{request_id}/approve", json={}, headers=_headers("E_HR")).status_code == 200
+    after_approval = client.get("/v1/messages/summary", headers=_headers("E_HR")).json()["data"]
+    assert "/system/approval-center" not in after_approval["menuBadges"]
