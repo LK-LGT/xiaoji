@@ -232,3 +232,27 @@ def test_hr_ledger_tables_detail_search_pagination_and_sync(client, org, db, mon
     sync_resp = client.post(f"{BASE}/sync", headers=_headers("E_ADMIN"))
     assert sync_resp.status_code == 200
     assert sync_resp.json()["data"]["status"] == "ok"
+
+
+def test_bitable_pagination_stops_when_has_more_false_even_with_page_token():
+    from backend.app.services.feishu_table import FeishuTableReader
+
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+
+        def _request(self, method, path, params=None):
+            self.calls.append(params)
+            return {
+                "items": [{"record_id": "rec1", "fields": {"姓名": "张三"}}],
+                "has_more": False,
+                "page_token": "SAME_TOKEN_SHOULD_NOT_LOOP",
+            }
+
+    client = FakeClient()
+    reader = FeishuTableReader(client)
+    records = reader.read_bitable_records("app", "tblA")
+    fields = reader.list_bitable_fields("app", "tblA")
+    assert len(records) == 1
+    assert len(fields) == 1
+    assert len(client.calls) == 2

@@ -188,6 +188,9 @@ class FeishuTableReader:
             except FeishuError as exc:
                 raise classify_error(exc) from exc
             items.extend(data.get("items") or [])
+            # 飞书在最后一页也可能回传 page_token，必须以 has_more 为准，否则重复拉同一页
+            if not data.get("has_more"):
+                break
             page_token = str(data.get("page_token") or "")
             if not page_token:
                 break
@@ -223,6 +226,9 @@ class FeishuTableReader:
             except FeishuError as exc:
                 raise classify_error(exc) from exc
             records.extend(data.get("items") or [])
+            # 飞书在最后一页也可能回传 page_token，必须以 has_more 为准，否则重复拉同一页
+            if not data.get("has_more"):
+                break
             page_token = str(data.get("page_token") or "")
             if not page_token:
                 break
