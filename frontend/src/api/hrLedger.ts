@@ -102,3 +102,37 @@ export interface HrAnalyticsData {
 
 export const getHrAnalytics = () =>
   http.get<unknown, HrAnalyticsData>('/hr-ledger/analytics')
+
+export interface HrAnalyticsEmployee {
+  recordId: string
+  name: string
+  position: string
+  department: string
+  status: string
+  gender: string
+  birthday: string
+  age: number | null
+  education: string
+  joinedAt: string
+  tenureYears: number | null
+}
+
+export interface HrAnalyticsEmployeePage {
+  dimension: string
+  value: string
+  total: number
+  pageNo: number
+  pageSize: number
+  employees: HrAnalyticsEmployee[]
+}
+
+export interface HrAnalyticsEmployeeQuery {
+  dimension: string
+  value?: string
+  keyword?: string
+  pageNo?: number
+  pageSize?: number
+}
+
+export const getHrAnalyticsEmployees = (params: HrAnalyticsEmployeeQuery) =>
+  http.get<unknown, HrAnalyticsEmployeePage>('/hr-ledger/analytics/employees', { params })

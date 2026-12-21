@@ -21,7 +21,10 @@ from ...services.access_control import PermissionAction, build_access_context
 from ...services.hr_analytics import (
     ROSTER_TABLE_ID,
     ROSTER_TABLE_NAME,
+    SUPPORTED_DRILLDOWN_DIMENSIONS,
+    build_employee_summary,
     build_hr_analytics,
+    employee_matches,
 )
 from ...services.hr_ledger_sync import (
     DEFAULT_TABLE_SPECS,
@@ -71,6 +74,61 @@ async def get_hr_analytics(
         last_synced_at=table.last_synced_at if table else None,
     )
     return _ok(analytics)
+
+
+@router.get("/analytics/employees")
+async def get_hr_analytics_employees(
+    dimension: str = Query("all", max_length=50),
+    value: str = Query("", max_length=100),
+    keyword: str | None = Query(None, max_length=100),
+    pageNo: int = Query(1, ge=1),
+    pageSize: int = Query(20, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
+) -> dict:
+    """统计分析下钻：按维度筛选花名册员工摘要（不返回联系方式/证件等敏感字段）。"""
+    _ensure_access(db, current_user)
+    if dimension not in SUPPORTED_DRILLDOWN_DIMENSIONS:
+        raise HTTPException(status_code=400, detail="不支持的统计维度")
+    records = (
+        db.execute(
+            select(HrLedgerRecord)
+            .where(HrLedgerRecord.table_id == ROSTER_TABLE_ID)
+            .order_by(HrLedgerRecord.sort_index.asc(), HrLedgerRecord.id.asc())
+        )
+        .scalars()
+        .all()
+    )
+    matched = [row for row in records if employee_matches(row.data or {}, dimension, value)]
+    needle = (keyword or "").strip().casefold()
+    if needle:
+        matched = [
+            row
+            for row in matched
+            if needle
+            in " ".join(
+                (
+                    str((row.data or {}).get("人员") or (row.data or {}).get("姓名") or ""),
+                    str((row.data or {}).get("岗位") or ""),
+                    str((row.data or {}).get("所属部门") or ""),
+                )
+            ).casefold()
+        ]
+    total = len(matched)
+    start = (pageNo - 1) * pageSize
+    page_rows = matched[start : start + pageSize]
+    return _ok(
+        {
+            "dimension": dimension,
+            "value": value,
+            "total": total,
+            "pageNo": pageNo,
+            "pageSize": pageSize,
+            "employees": [
+                build_employee_summary(row.data or {}, row.record_id) for row in page_rows
+            ],
+        }
+    )
 
 
 @router.get("/tables")

@@ -34,46 +34,46 @@
         <!-- 数据看板 -->
         <template v-if="view === 'dashboard'">
           <div class="analytics-metrics">
-            <article class="analytics-metric is-primary">
+            <button type="button" class="analytics-metric is-primary is-clickable" @click="openDrilldown('all', '', '在册员工 · 员工明细')">
               <span>在册员工</span>
               <strong>{{ data.summary.total }}</strong>
               <em>员工在职花名册总人数</em>
-            </article>
-            <article class="analytics-metric is-success">
+            </button>
+            <button type="button" class="analytics-metric is-success is-clickable" @click="openDrilldown('active', '', '在职员工 · 员工明细')">
               <span>在职</span>
               <strong>{{ data.summary.active }}</strong>
               <em>占 {{ percent(data.summary.active) }}%</em>
-            </article>
-            <article class="analytics-metric is-warning">
+            </button>
+            <button type="button" class="analytics-metric is-warning is-clickable" @click="openDrilldown('probation', '', '试用期员工 · 员工明细')">
               <span>试用期</span>
               <strong>{{ data.summary.probation }}</strong>
               <em>占 {{ percent(data.summary.probation) }}%</em>
-            </article>
-            <article class="analytics-metric">
+            </button>
+            <button type="button" class="analytics-metric is-clickable" @click="openDrilldown('all', '', '平均年龄 · 员工明细')">
               <span>平均年龄</span>
               <strong>{{ data.summary.averageAge ?? '—' }}<small v-if="data.summary.averageAge !== null"> 岁</small></strong>
               <em>按出生日期计算</em>
-            </article>
-            <article class="analytics-metric">
+            </button>
+            <button type="button" class="analytics-metric is-clickable" @click="openDrilldown('all', '', '一级部门 · 员工明细')">
               <span>一级部门</span>
               <strong>{{ data.summary.topDepartmentCount }}</strong>
               <em>细分部门 {{ data.summary.subDepartmentCount }} 个</em>
-            </article>
-            <article class="analytics-metric">
+            </button>
+            <button type="button" class="analytics-metric is-clickable" @click="openDrilldown('all', '', '平均入职年限 · 员工明细')">
               <span>平均入职年限</span>
               <strong>{{ data.summary.averageTenureYears ?? '—' }}<small v-if="data.summary.averageTenureYears !== null"> 年</small></strong>
               <em>按入职日期计算</em>
-            </article>
-            <article class="analytics-metric">
+            </button>
+            <button type="button" class="analytics-metric is-clickable" @click="openDrilldown('joinedLast90Days', '', '近 90 天入职 · 员工明细')">
               <span>近 90 天入职</span>
               <strong>{{ data.summary.joinedLast90Days }}</strong>
               <em>今年入职 {{ data.summary.joinedThisYear }} 人</em>
-            </article>
-            <article class="analytics-metric">
+            </button>
+            <button type="button" class="analytics-metric is-clickable" @click="openDrilldown('birthdayKnown', '', '出生日期已填 · 员工明细')">
               <span>出生日期已填</span>
               <strong>{{ data.summary.knownBirthday }}</strong>
               <em>{{ data.summary.missingBirthday }} 人未填写</em>
-            </article>
+            </button>
           </div>
 
           <div class="analytics-grid-2">
@@ -82,11 +82,17 @@
                 <div><h2>员工状态分布</h2><p>按花名册「员工状态」列统计。</p></div>
               </div>
               <div class="analytics-bar-list">
-                <div v-for="(item, idx) in data.statusDistribution" :key="item.label" class="analytics-bar-row">
+                <button
+                  v-for="(item, idx) in data.statusDistribution"
+                  :key="item.label"
+                  type="button"
+                  class="analytics-bar-row is-clickable"
+                  @click="openDrilldown('status', item.label, `${item.label} · 员工明细`)"
+                >
                   <span class="bar-label" :title="item.label">{{ item.label }}</span>
                   <div class="bar-track"><div class="bar-fill" :class="`tone-${idx % 6}`" :style="{ width: barWidth(item.count) }"></div></div>
                   <span class="bar-value">{{ item.count }} 人 <small>{{ percent(item.count) }}%</small></span>
-                </div>
+                </button>
               </div>
             </section>
 
@@ -95,11 +101,17 @@
                 <div><h2>性别分布</h2><p>按花名册「性别」列统计。</p></div>
               </div>
               <div class="analytics-bar-list">
-                <div v-for="(item, idx) in data.genderDistribution" :key="item.label" class="analytics-bar-row">
+                <button
+                  v-for="(item, idx) in data.genderDistribution"
+                  :key="item.label"
+                  type="button"
+                  class="analytics-bar-row is-clickable"
+                  @click="openDrilldown('gender', item.label, `性别：${item.label} · 员工明细`)"
+                >
                   <span class="bar-label">{{ item.label }}</span>
                   <div class="bar-track"><div class="bar-fill" :class="`tone-${(idx + 1) % 6}`" :style="{ width: barWidth(item.count) }"></div></div>
                   <span class="bar-value">{{ item.count }} 人 <small>{{ percent(item.count) }}%</small></span>
-                </div>
+                </button>
               </div>
             </section>
           </div>
@@ -110,11 +122,17 @@
               <el-button text type="primary" @click="router.push('/system/analytics/departments')">查看完整部门分布</el-button>
             </div>
             <div class="analytics-bar-list">
-              <div v-for="(item, idx) in data.departments.slice(0, 12)" :key="item.name" class="analytics-bar-row">
+              <button
+                v-for="(item, idx) in data.departments.slice(0, 12)"
+                :key="item.name"
+                type="button"
+                class="analytics-bar-row is-clickable"
+                @click="openDrilldown('department', item.name, `${item.name} · 员工明细`)"
+              >
                 <span class="bar-label" :title="item.name">{{ item.name }}</span>
                 <div class="bar-track"><div class="bar-fill" :class="`tone-${idx % 6}`" :style="{ width: barWidth(item.count) }"></div></div>
                 <span class="bar-value">{{ item.count }} 人 <small>{{ percent(item.count) }}%</small></span>
-              </div>
+              </button>
             </div>
           </section>
 
@@ -124,11 +142,17 @@
                 <div><h2>年龄区间</h2><p>按出生日期（或年龄列）计算。</p></div>
               </div>
               <div class="analytics-bar-list">
-                <div v-for="(item, idx) in data.ageRanges" :key="item.label" class="analytics-bar-row">
+                <button
+                  v-for="(item, idx) in data.ageRanges"
+                  :key="item.label"
+                  type="button"
+                  class="analytics-bar-row is-clickable"
+                  @click="openDrilldown('ageRange', item.label, `年龄：${item.label} · 员工明细`)"
+                >
                   <span class="bar-label">{{ item.label }}</span>
                   <div class="bar-track"><div class="bar-fill" :class="`tone-${idx % 6}`" :style="{ width: barWidth(item.count) }"></div></div>
                   <span class="bar-value">{{ item.count }} 人 <small>{{ percent(item.count) }}%</small></span>
-                </div>
+                </button>
               </div>
             </section>
 
@@ -137,11 +161,17 @@
                 <div><h2>学历分布</h2><p>按花名册「学历」列统计。</p></div>
               </div>
               <div v-if="data.educationDistribution.length" class="analytics-bar-list">
-                <div v-for="(item, idx) in data.educationDistribution" :key="item.label" class="analytics-bar-row">
+                <button
+                  v-for="(item, idx) in data.educationDistribution"
+                  :key="item.label"
+                  type="button"
+                  class="analytics-bar-row is-clickable"
+                  @click="openDrilldown('education', item.label, `学历：${item.label} · 员工明细`)"
+                >
                   <span class="bar-label" :title="item.label">{{ item.label }}</span>
                   <div class="bar-track"><div class="bar-fill" :class="`tone-${idx % 6}`" :style="{ width: barWidth(item.count) }"></div></div>
                   <span class="bar-value">{{ item.count }} 人 <small>{{ percent(item.count) }}%</small></span>
-                </div>
+                </button>
               </div>
               <el-empty v-else :image-size="60" description="暂无学历数据" />
             </section>
@@ -163,26 +193,32 @@
         <!-- 星座分布 -->
         <template v-else-if="view === 'constellations'">
           <div class="analytics-metrics">
-            <article class="analytics-metric is-primary">
+            <button type="button" class="analytics-metric is-primary is-clickable" @click="openDrilldown('birthdayKnown', '', '已填写出生日期 · 员工明细')">
               <span>已填写出生日期</span>
               <strong>{{ data.summary.knownBirthday }}</strong>
               <em>占 {{ percent(data.summary.knownBirthday) }}%</em>
-            </article>
-            <article class="analytics-metric is-warning">
+            </button>
+            <button type="button" class="analytics-metric is-warning is-clickable" @click="openDrilldown('birthdayMissing', '', '未填写出生日期 · 员工明细')">
               <span>未填写出生日期</span>
               <strong>{{ data.summary.missingBirthday }}</strong>
               <em>不参与星座统计</em>
-            </article>
-            <article class="analytics-metric is-success">
+            </button>
+            <button
+              type="button"
+              class="analytics-metric is-success"
+              :class="{ 'is-clickable': !!topConstellation }"
+              :disabled="!topConstellation"
+              @click="topConstellation && openDrilldown('constellation', topConstellation.label, `${topConstellation.label} · 员工明细`)"
+            >
               <span>人数最多星座</span>
               <strong class="is-text">{{ topConstellation?.label ?? '—' }}</strong>
               <em>{{ topConstellation?.count ?? 0 }} 人</em>
-            </article>
-            <article class="analytics-metric">
+            </button>
+            <button type="button" class="analytics-metric is-clickable" @click="openDrilldown('birthdayKnown', '', '覆盖星座 · 员工明细')">
               <span>覆盖星座数</span>
               <strong>{{ coveredConstellations }}</strong>
               <em>共 12 个星座</em>
-            </article>
+            </button>
           </div>
 
           <el-alert
@@ -199,11 +235,17 @@
               <div><h2>星座人数分布</h2><p>按出生日期（公历）计算，按人数从高到低排序。</p></div>
             </div>
             <div v-if="data.summary.knownBirthday" class="analytics-bar-list">
-              <div v-for="(item, idx) in sortedConstellations" :key="item.label" class="analytics-bar-row">
+              <button
+                v-for="(item, idx) in sortedConstellations"
+                :key="item.label"
+                type="button"
+                class="analytics-bar-row is-clickable"
+                @click="openDrilldown('constellation', item.label, `${item.label} · 员工明细`)"
+              >
                 <span class="bar-label" :class="{ 'is-top': idx < 3 && item.count > 0 }">{{ item.label }}</span>
                 <div class="bar-track"><div class="bar-fill" :class="`tone-${idx % 6}`" :style="{ width: barWidth(item.count) }"></div></div>
                 <span class="bar-value">{{ item.count }} 人 <small>{{ percent(item.count) }}%</small></span>
-              </div>
+              </button>
             </div>
             <el-empty v-else :image-size="80" description="花名册中暂无出生日期数据" />
             <p class="analytics-footnote">星座日期按常见公历划分：摩羯 12/22–1/19、水瓶 1/20–2/18、双鱼 2/19–3/20、白羊 3/21–4/19、金牛 4/20–5/20、双子 5/21–6/21、巨蟹 6/22–7/22、狮子 7/23–8/22、处女 8/23–9/22、天秤 9/23–10/23、天蝎 10/24–11/22、射手 11/23–12/21。</p>
@@ -213,26 +255,32 @@
         <!-- 部门人数分布 -->
         <template v-else-if="view === 'departments'">
           <div class="analytics-metrics">
-            <article class="analytics-metric is-primary">
+            <button type="button" class="analytics-metric is-primary is-clickable" @click="openDrilldown('all', '', '在册员工 · 员工明细')">
               <span>在册员工</span>
               <strong>{{ data.summary.total }}</strong>
               <em>花名册总人数</em>
-            </article>
-            <article class="analytics-metric">
+            </button>
+            <button type="button" class="analytics-metric is-clickable" @click="openDrilldown('all', '', '一级部门 · 员工明细')">
               <span>一级部门</span>
               <strong>{{ data.summary.topDepartmentCount }}</strong>
               <em>按所属部门第一级归类</em>
-            </article>
-            <article class="analytics-metric">
+            </button>
+            <button type="button" class="analytics-metric is-clickable" @click="openDrilldown('all', '', '细分部门 · 员工明细')">
               <span>细分部门</span>
               <strong>{{ data.summary.subDepartmentCount }}</strong>
               <em>花名册原文部门数</em>
-            </article>
-            <article class="analytics-metric is-success">
+            </button>
+            <button
+              type="button"
+              class="analytics-metric is-success"
+              :class="{ 'is-clickable': !!topDepartment }"
+              :disabled="!topDepartment"
+              @click="topDepartment && openDrilldown('department', topDepartment.name, `${topDepartment.name} · 员工明细`)"
+            >
               <span>人数最多部门</span>
               <strong class="is-text">{{ topDepartment?.name ?? '—' }}</strong>
               <em>{{ topDepartment?.count ?? 0 }} 人</em>
-            </article>
+            </button>
           </div>
 
           <section class="section-card">
@@ -240,11 +288,17 @@
               <div><h2>一级部门人数分布</h2><p>按「所属部门」第一级归类，未填写单独列出。</p></div>
             </div>
             <div class="analytics-bar-list">
-              <div v-for="(item, idx) in data.departments" :key="item.name" class="analytics-bar-row">
+              <button
+                v-for="(item, idx) in data.departments"
+                :key="item.name"
+                type="button"
+                class="analytics-bar-row is-clickable"
+                @click="openDrilldown('department', item.name, `${item.name} · 员工明细`)"
+              >
                 <span class="bar-label" :title="item.name">{{ item.name }}</span>
                 <div class="bar-track"><div class="bar-fill" :class="`tone-${idx % 6}`" :style="{ width: barWidth(item.count) }"></div></div>
                 <span class="bar-value">{{ item.count }} 人 <small>{{ percent(item.count) }}%</small></span>
-              </div>
+              </button>
             </div>
           </section>
 
@@ -252,7 +306,15 @@
             <div class="section-header">
               <div><h2>细分部门明细</h2><p>按花名册「所属部门」原文统计，共 {{ data.departmentDetails.length }} 项。</p></div>
             </div>
-            <el-table :data="data.departmentDetails" stripe border max-height="560" empty-text="暂无部门数据">
+            <el-table
+              :data="data.departmentDetails"
+              stripe
+              border
+              max-height="560"
+              empty-text="暂无部门数据"
+              class="drill-table"
+              @row-click="openDepartmentDetail"
+            >
               <el-table-column type="index" label="#" width="60" />
               <el-table-column prop="name" label="部门" min-width="260" show-overflow-tooltip />
               <el-table-column label="人数" width="100">
@@ -273,26 +335,26 @@
         <!-- 在职状态统计 -->
         <template v-else>
           <div class="analytics-metrics">
-            <article class="analytics-metric is-primary">
+            <button type="button" class="analytics-metric is-primary is-clickable" @click="openDrilldown('all', '', '在册员工 · 员工明细')">
               <span>在册员工</span>
               <strong>{{ data.summary.total }}</strong>
               <em>花名册总人数</em>
-            </article>
-            <article class="analytics-metric is-success">
+            </button>
+            <button type="button" class="analytics-metric is-success is-clickable" @click="openDrilldown('active', '', '在职员工 · 员工明细')">
               <span>在职</span>
               <strong>{{ data.summary.active }}</strong>
               <em>占 {{ percent(data.summary.active) }}%</em>
-            </article>
-            <article class="analytics-metric is-warning">
+            </button>
+            <button type="button" class="analytics-metric is-warning is-clickable" @click="openDrilldown('probation', '', '试用期员工 · 员工明细')">
               <span>试用期</span>
               <strong>{{ data.summary.probation }}</strong>
               <em>占 {{ percent(data.summary.probation) }}%</em>
-            </article>
-            <article class="analytics-metric">
+            </button>
+            <button type="button" class="analytics-metric is-clickable" @click="openDrilldown('otherStatus', '', '其他 / 未填写状态 · 员工明细')">
               <span>其他 / 未填写</span>
               <strong>{{ data.summary.otherStatus }}</strong>
               <em>占 {{ percent(data.summary.otherStatus) }}%</em>
-            </article>
+            </button>
           </div>
 
           <section class="section-card">
@@ -300,11 +362,17 @@
               <div><h2>员工状态分布</h2><p>以花名册「员工状态」列为准，空值归为「未填写」。</p></div>
             </div>
             <div class="analytics-bar-list is-large">
-              <div v-for="(item, idx) in data.statusDistribution" :key="item.label" class="analytics-bar-row">
+              <button
+                v-for="(item, idx) in data.statusDistribution"
+                :key="item.label"
+                type="button"
+                class="analytics-bar-row is-clickable"
+                @click="openDrilldown('status', item.label, `${item.label} · 员工明细`)"
+              >
                 <span class="bar-label" :title="item.label">{{ item.label }}</span>
                 <div class="bar-track"><div class="bar-fill" :class="`tone-${idx % 6}`" :style="{ width: barWidth(item.count) }"></div></div>
                 <span class="bar-value">{{ item.count }} 人 <small>{{ percent(item.count) }}%</small></span>
-              </div>
+              </button>
             </div>
           </section>
 
@@ -312,7 +380,13 @@
             <div class="section-header">
               <div><h2>状态明细</h2><p>共 {{ data.statusDistribution.length }} 种状态。</p></div>
             </div>
-            <el-table :data="data.statusDistribution" stripe border>
+            <el-table
+              :data="data.statusDistribution"
+              stripe
+              border
+              class="drill-table"
+              @row-click="openStatusRow"
+            >
               <el-table-column type="index" label="#" width="60" />
               <el-table-column prop="label" label="员工状态" min-width="180" />
               <el-table-column label="人数" width="120">
@@ -326,13 +400,80 @@
         </template>
       </template>
     </template>
+
+    <el-drawer
+      v-model="drill.visible"
+      :title="drill.title"
+      size="760px"
+      append-to-body
+      class="analytics-drill-drawer"
+    >
+      <div class="drill-toolbar">
+        <el-input
+          v-model="drill.keyword"
+          placeholder="搜索姓名 / 岗位 / 部门"
+          clearable
+          @keyup.enter="searchDrill"
+          @clear="searchDrill"
+        />
+        <el-button type="primary" @click="searchDrill">搜索</el-button>
+        <span class="drill-count">共 {{ drill.total }} 人</span>
+      </div>
+      <el-alert
+        v-if="drill.error"
+        type="error"
+        :closable="false"
+        :title="drill.error"
+        show-icon
+        class="drill-error"
+      />
+      <el-table
+        v-loading="drill.loading"
+        :data="drill.employees"
+        stripe
+        border
+        max-height="calc(100vh - 220px)"
+        empty-text="没有符合条件的员工"
+      >
+        <el-table-column type="index" label="#" width="52" />
+        <el-table-column prop="name" label="姓名" min-width="90" />
+        <el-table-column prop="position" label="岗位" min-width="110" show-overflow-tooltip />
+        <el-table-column prop="department" label="所属部门" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="status" label="员工状态" width="90" />
+        <el-table-column prop="gender" label="性别" width="64" />
+        <el-table-column label="年龄" width="72">
+          <template #default="{ row }">{{ row.age ?? '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="education" label="学历" width="90" />
+        <el-table-column prop="joinedAt" label="入职日期" width="106" />
+        <el-table-column label="工龄" width="76">
+          <template #default="{ row }">{{ row.tenureYears !== null ? `${row.tenureYears} 年` : '—' }}</template>
+        </el-table-column>
+      </el-table>
+      <div class="drill-pagination">
+        <el-pagination
+          layout="prev, pager, next"
+          :total="drill.total"
+          :page-size="drill.pageSize"
+          :current-page="drill.pageNo"
+          @current-change="changeDrillPage"
+        />
+      </div>
+    </el-drawer>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getHrAnalytics, type HrAnalyticsData } from '@/api/hrLedger'
+import {
+  getHrAnalytics,
+  getHrAnalyticsEmployees,
+  type HrAnalyticsBucket,
+  type HrAnalyticsData,
+  type HrAnalyticsDepartmentBucket,
+  type HrAnalyticsEmployee,
+} from '@/api/hrLedger'
 
 type AnalyticsView = 'dashboard' | 'constellations' | 'departments' | 'employment-status'
 
@@ -386,6 +527,74 @@ async function load() {
 }
 
 onMounted(load)
+
+const drill = reactive({
+  visible: false,
+  title: '',
+  dimension: 'all',
+  value: '',
+  keyword: '',
+  pageNo: 1,
+  pageSize: 20,
+  total: 0,
+  employees: [] as HrAnalyticsEmployee[],
+  loading: false,
+  error: '',
+})
+
+async function loadDrill() {
+  drill.loading = true
+  drill.error = ''
+  try {
+    const result = await getHrAnalyticsEmployees({
+      dimension: drill.dimension,
+      value: drill.value || undefined,
+      keyword: drill.keyword.trim() || undefined,
+      pageNo: drill.pageNo,
+      pageSize: drill.pageSize,
+    })
+    drill.employees = result.employees
+    drill.total = result.total
+  } catch (err: unknown) {
+    const detail = (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data?.detail
+    drill.error = detail || (err as Error)?.message || '加载员工明细失败'
+    drill.employees = []
+    drill.total = 0
+  } finally {
+    drill.loading = false
+  }
+}
+
+function openDrilldown(dimension: string, value: string, title: string) {
+  drill.dimension = dimension
+  drill.value = value
+  drill.title = title
+  drill.keyword = ''
+  drill.pageNo = 1
+  drill.total = 0
+  drill.employees = []
+  drill.error = ''
+  drill.visible = true
+  void loadDrill()
+}
+
+function searchDrill() {
+  drill.pageNo = 1
+  void loadDrill()
+}
+
+function changeDrillPage(page: number) {
+  drill.pageNo = page
+  void loadDrill()
+}
+
+function openDepartmentDetail(row: HrAnalyticsDepartmentBucket) {
+  openDrilldown('departmentDetail', row.name, `${row.name} · 员工明细`)
+}
+
+function openStatusRow(row: HrAnalyticsBucket) {
+  openDrilldown('status', row.label, `${row.label} · 员工明细`)
+}
 
 const total = computed(() => data.value?.summary.total || 0)
 
@@ -504,6 +713,33 @@ const formatTime = (value: string | null) => {
   box-shadow: var(--shadow-soft, 0 4px 16px rgb(15 23 42 / 4%));
 }
 
+button.analytics-metric {
+  font: inherit;
+  text-align: left;
+}
+
+.analytics-metric.is-clickable {
+  cursor: pointer;
+  transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.analytics-metric.is-clickable:hover {
+  border-color: rgb(45 119 108 / 45%);
+  box-shadow: 0 6px 20px rgb(45 119 108 / 12%);
+  transform: translateY(-1px);
+}
+
+.analytics-metric.is-clickable:focus-visible,
+.analytics-bar-row.is-clickable:focus-visible {
+  outline: 2px solid rgb(45 119 108 / 45%);
+  outline-offset: 2px;
+}
+
+.analytics-metric:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+
 .analytics-metric > span {
   color: #909399;
   font-size: 12px;
@@ -606,6 +842,31 @@ const formatTime = (value: string | null) => {
   grid-template-columns: 96px minmax(0, 1fr) 116px;
   align-items: center;
   gap: 12px;
+}
+
+button.analytics-bar-row {
+  width: 100%;
+  margin: 0;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.analytics-bar-row.is-clickable {
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+
+.analytics-bar-row.is-clickable:hover {
+  background: #f2f7f6;
+}
+
+.drill-table :deep(.el-table__row) {
+  cursor: pointer;
 }
 
 .bar-label {
@@ -740,5 +1001,33 @@ const formatTime = (value: string | null) => {
     grid-template-columns: 76px minmax(0, 1fr) 96px;
     gap: 8px;
   }
+}
+
+.drill-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.drill-toolbar .el-input {
+  max-width: 280px;
+}
+
+.drill-count {
+  margin-left: auto;
+  color: #606266;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.drill-error {
+  margin-bottom: 12px;
+}
+
+.drill-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
 }
 </style>

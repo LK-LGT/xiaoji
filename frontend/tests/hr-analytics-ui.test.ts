@@ -41,3 +41,34 @@ test('统计分析页面覆盖数据看板、星座、部门与在职状态四�
   assert.match(view, /departmentDetails/)
   assert.match(view, /employment-status/)
 })
+
+test('统计分析各板块可点击下钻查看员工明细', () => {
+  assert.match(api, /export interface HrAnalyticsEmployee/)
+  assert.match(api, /export const getHrAnalyticsEmployees/)
+  assert.match(api, /\/hr-ledger\/analytics\/employees/)
+  assert.match(view, /openDrilldown\(/)
+  assert.match(view, /getHrAnalyticsEmployees/)
+  assert.match(view, /el-drawer/)
+  assert.match(view, /员工明细/)
+  assert.match(view, /@row-click="openDepartmentDetail"/)
+  assert.match(view, /@row-click="openStatusRow"/)
+  for (const dimension of [
+    'active',
+    'probation',
+    'otherStatus',
+    'status',
+    'gender',
+    'department',
+    'departmentDetail',
+    'constellation',
+    'birthdayKnown',
+    'birthdayMissing',
+    'ageRange',
+    'education',
+    'joinedLast90Days',
+  ]) {
+    assert.match(view, new RegExp(`['"]${dimension}['"]`), dimension)
+  }
+  assert.match(view, /class="analytics-metric[^"]*is-clickable/)
+  assert.match(view, /class="analytics-bar-row is-clickable"/)
+})

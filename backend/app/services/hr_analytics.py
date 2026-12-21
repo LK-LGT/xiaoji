@@ -99,6 +99,168 @@ def _age_from_birthday(born: date, today: date) -> int:
     return years
 
 
+def _status_label(row: dict[str, Any]) -> str:
+    return _text(row, "员工状态") or "未填写"
+
+
+def _is_active_label(label: str) -> bool:
+    return "在职" in label and "试用" not in label and label != "未填写"
+
+
+def _gender_label(row: dict[str, Any]) -> str:
+    gender_text = _text(row, "性别")
+    if "女" in gender_text:
+        return "女"
+    if "男" in gender_text:
+        return "男"
+    return "未填写"
+
+
+def _birthday_of(row: dict[str, Any]) -> date | None:
+    return parse_date(_text(row, "出生日期"))
+
+
+def _age_of(row: dict[str, Any], today: date) -> int | None:
+    birthday = _birthday_of(row)
+    if birthday is not None:
+        age = _age_from_birthday(birthday, today)
+        if 0 <= age <= 100:
+            return age
+    raw_age = _text(row, "年龄")
+    if raw_age.isdigit():
+        parsed_age = int(raw_age)
+        if 14 <= parsed_age <= 100:
+            return parsed_age
+    return None
+
+
+def _age_range_label(age: int | None) -> str:
+    if age is None:
+        return "未填写"
+    if age < 25:
+        return "25岁以下"
+    if age <= 30:
+        return "25-30岁"
+    if age <= 35:
+        return "31-35岁"
+    if age <= 40:
+        return "36-40岁"
+    return "40岁以上"
+
+
+def _joined_of(row: dict[str, Any]) -> date | None:
+    return parse_date(_text(row, "入职日期"))
+
+
+SUPPORTED_DRILLDOWN_DIMENSIONS: frozenset[str] = frozenset(
+    {
+        "all",
+        "status",
+        "active",
+        "probation",
+        "otherStatus",
+        "gender",
+        "constellation",
+        "birthdayKnown",
+        "birthdayMissing",
+        "department",
+        "departmentDetail",
+        "education",
+        "educationKnown",
+        "educationMissing",
+        "ageRange",
+        "joinedLast90Days",
+        "joinedThisYear",
+    }
+)
+
+
+def employee_matches(
+    row: dict[str, Any],
+    dimension: str,
+    value: str = "",
+    *,
+    today: date | None = None,
+) -> bool:
+    """判断一条花名册记录是否属于统计页某个可下钻的维度值。"""
+    today = today or (datetime.now(UTC) + timedelta(hours=8)).date()
+    value = (value or "").strip()
+
+    if dimension == "all":
+        return True
+    if dimension == "status":
+        return _status_label(row) == value
+    if dimension == "active":
+        return _is_active_label(_status_label(row))
+    if dimension == "probation":
+        return "试用" in _status_label(row)
+    if dimension == "otherStatus":
+        label = _status_label(row)
+        return not _is_active_label(label) and "试用" not in label
+    if dimension == "gender":
+        return _gender_label(row) == value
+    if dimension == "constellation":
+        birthday = _birthday_of(row)
+        if value == "未填写":
+            return birthday is None
+        if birthday is None:
+            return False
+        return constellation_of(birthday.month, birthday.day) == value
+    if dimension == "birthdayKnown":
+        return _birthday_of(row) is not None
+    if dimension == "birthdayMissing":
+        return _birthday_of(row) is None
+    if dimension == "department":
+        return _top_department(_text(row, "所属部门")) == value
+    if dimension == "departmentDetail":
+        return (_text(row, "所属部门") or "未填写") == value
+    if dimension == "education":
+        return (_text(row, "学历") or "未填写") == value
+    if dimension == "educationKnown":
+        return bool(_text(row, "学历"))
+    if dimension == "educationMissing":
+        return not _text(row, "学历")
+    if dimension == "ageRange":
+        return _age_range_label(_age_of(row, today)) == value
+    if dimension == "joinedLast90Days":
+        joined = _joined_of(row)
+        if joined is None:
+            return False
+        days = (today - joined).days
+        return 0 <= days <= 90
+    if dimension == "joinedThisYear":
+        joined = _joined_of(row)
+        return joined is not None and joined.year == today.year
+    return False
+
+
+def build_employee_summary(
+    row: dict[str, Any],
+    record_id: str,
+    *,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """返回下钻列表可展示的员工摘要（不含联系方式、证件、银行卡等敏感字段）。"""
+    today = today or (datetime.now(UTC) + timedelta(hours=8)).date()
+    birthday = _birthday_of(row)
+    joined = _joined_of(row)
+    days = (today - joined).days if joined is not None else None
+    tenure = round(days / 365.25, 1) if days is not None and days >= 0 else None
+    return {
+        "recordId": record_id,
+        "name": _text(row, "人员") or _text(row, "姓名") or "未填写",
+        "position": _text(row, "岗位"),
+        "department": _text(row, "所属部门") or "未填写",
+        "status": _status_label(row),
+        "gender": _gender_label(row),
+        "birthday": birthday.isoformat() if birthday else "",
+        "age": _age_of(row, today),
+        "education": _text(row, "学历") or "未填写",
+        "joinedAt": joined.isoformat() if joined else "",
+        "tenureYears": tenure,
+    }
+
+
 def _bucket_list(counter: Counter[str], *, unknown_label: str = "未填写") -> list[dict[str, Any]]:
     known = sorted(
         ((label, count) for label, count in counter.items() if label != unknown_label),
@@ -138,16 +300,10 @@ def build_hr_analytics(
     known_birthday = 0
 
     for row in rows:
-        status = _text(row, "员工状态") or "未填写"
+        status = _status_label(row)
         status_counter[status] += 1
 
-        gender_text = _text(row, "性别")
-        if "女" in gender_text:
-            gender_counter["女"] += 1
-        elif "男" in gender_text:
-            gender_counter["男"] += 1
-        else:
-            gender_counter["未填写"] += 1
+        gender_counter[_gender_label(row)] += 1
 
         dept = _text(row, "所属部门")
         top_dept_counter[_top_department(dept)] += 1
@@ -156,38 +312,18 @@ def build_hr_analytics(
         education = _text(row, "学历") or "未填写"
         edu_counter[education] += 1
 
-        birthday = parse_date(_text(row, "出生日期"))
-        age: int | None = None
+        birthday = _birthday_of(row)
         if birthday is not None:
             known_birthday += 1
             zodiac = constellation_of(birthday.month, birthday.day)
             if zodiac:
                 zodiac_counter[zodiac] += 1
-            age = _age_from_birthday(birthday, today)
-            if age < 0 or age > 100:
-                age = None
-        if age is None:
-            raw_age = _text(row, "年龄")
-            if raw_age.isdigit():
-                parsed_age = int(raw_age)
-                if 14 <= parsed_age <= 100:
-                    age = parsed_age
+        age = _age_of(row, today)
         if age is not None:
             ages.append(age)
-            if age < 25:
-                age_range_counter["25岁以下"] += 1
-            elif age <= 30:
-                age_range_counter["25-30岁"] += 1
-            elif age <= 35:
-                age_range_counter["31-35岁"] += 1
-            elif age <= 40:
-                age_range_counter["36-40岁"] += 1
-            else:
-                age_range_counter["40岁以上"] += 1
-        else:
-            age_range_counter["未填写"] += 1
+        age_range_counter[_age_range_label(age)] += 1
 
-        joined = parse_date(_text(row, "入职日期"))
+        joined = _joined_of(row)
         if joined is not None:
             days = (today - joined).days
             if days >= 0:

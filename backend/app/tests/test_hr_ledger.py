@@ -392,3 +392,149 @@ def test_hr_analytics_api_returns_roster_statistics(client, org, db):
     assert data["summary"]["probation"] == 1
     assert data["summary"]["missingBirthday"] == 1
     assert data["departments"][0] == {"name": "商品中心", "count": 2}
+
+
+def test_hr_analytics_employee_drilldown_filters_and_permissions(client, org, db):
+    table_id = "tbltFhKQCJMTnjQi"
+    db.add(
+        HrLedgerTable(
+            table_id=table_id,
+            name="员工在职花名册",
+            columns=["人员", "岗位", "所属部门", "员工状态", "性别", "出生日期", "学历", "入职日期"],
+            record_count=4,
+            sort_order=1,
+        )
+    )
+    db.add_all(
+        [
+            HrLedgerRecord(
+                table_id=table_id,
+                record_id="rec1",
+                sort_index=0,
+                data={
+                    "人员": "张三",
+                    "岗位": "运营专员",
+                    "所属部门": "运营中心-直播部",
+                    "员工状态": "在职",
+                    "性别": "女",
+                    "出生日期": "1990-01-15",
+                    "学历": "大专",
+                    "入职日期": "2020-01-01",
+                    "联系方式": "13800000000",
+                    "身份证号码": "4415**********0249",
+                },
+            ),
+            HrLedgerRecord(
+                table_id=table_id,
+                record_id="rec2",
+                sort_index=1,
+                data={
+                    "人员": "李四",
+                    "岗位": "剪辑师",
+                    "所属部门": "仓储部-发货组",
+                    "员工状态": "试用期",
+                    "性别": "男",
+                    "出生日期": "2000-02-19",
+                    "学历": "本科",
+                    "入职日期": "2026-12-01",
+                },
+            ),
+            HrLedgerRecord(
+                table_id=table_id,
+                record_id="rec3",
+                sort_index=2,
+                data={
+                    "人员": "王五",
+                    "岗位": "客服",
+                    "所属部门": "运营中心-客服组",
+                    "员工状态": "在职",
+                    "性别": "男",
+                    "出生日期": "1985-12-22",
+                    "学历": "",
+                    "入职日期": "2018-06-01",
+                },
+            ),
+            HrLedgerRecord(
+                table_id=table_id,
+                record_id="rec4",
+                sort_index=3,
+                data={
+                    "人员": "赵六",
+                    "岗位": "",
+                    "所属部门": "",
+                    "员工状态": "",
+                    "性别": "",
+                    "出生日期": "",
+                    "学历": "",
+                    "入职日期": "",
+                },
+            ),
+        ]
+    )
+    db.commit()
+    headers = _headers("E_HR")
+
+    resp = client.get(
+        f"{BASE}/analytics/employees",
+        params={"dimension": "status", "value": "在职", "pageNo": 1, "pageSize": 1},
+        headers=headers,
+    )
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["total"] == 2
+    assert data["pageSize"] == 1
+    assert len(data["employees"]) == 1
+    employee = data["employees"][0]
+    assert employee["name"] == "张三"
+    assert employee["position"] == "运营专员"
+    assert employee["department"] == "运营中心-直播部"
+    assert employee["status"] == "在职"
+    assert employee["gender"] == "女"
+    assert employee["education"] == "大专"
+    for forbidden in ("联系方式", "身份证号码", "银行卡号"):
+        assert forbidden not in employee
+
+    page2 = client.get(
+        f"{BASE}/analytics/employees",
+        params={"dimension": "status", "value": "在职", "pageNo": 2, "pageSize": 1},
+        headers=headers,
+    ).json()["data"]
+    assert page2["employees"][0]["name"] == "王五"
+
+    cases = [
+        ({"dimension": "active"}, ["张三", "王五"]),
+        ({"dimension": "probation"}, ["李四"]),
+        ({"dimension": "otherStatus"}, ["赵六"]),
+        ({"dimension": "gender", "value": "女"}, ["张三"]),
+        ({"dimension": "gender", "value": "未填写"}, ["赵六"]),
+        ({"dimension": "department", "value": "运营中心"}, ["张三", "王五"]),
+        ({"dimension": "departmentDetail", "value": "仓储部-发货组"}, ["李四"]),
+        ({"dimension": "constellation", "value": "摩羯座"}, ["张三", "王五"]),
+        ({"dimension": "birthdayKnown"}, ["张三", "李四", "王五"]),
+        ({"dimension": "birthdayMissing"}, ["赵六"]),
+        ({"dimension": "ageRange", "value": "25-30岁"}, ["李四"]),
+        ({"dimension": "education", "value": "未填写"}, ["王五", "赵六"]),
+        ({"dimension": "educationMissing"}, ["王五", "赵六"]),
+        ({"dimension": "all", "keyword": "直播"}, ["张三"]),
+    ]
+    for params, expected_names in cases:
+        response = client.get(f"{BASE}/analytics/employees", params=params, headers=headers)
+        assert response.status_code == 200, params
+        body = response.json()["data"]
+        assert body["total"] == len(expected_names), params
+        assert [item["name"] for item in body["employees"]] == expected_names, params
+
+    invalid = client.get(
+        f"{BASE}/analytics/employees",
+        params={"dimension": "unknown"},
+        headers=headers,
+    )
+    assert invalid.status_code == 400
+
+    for employee_id in ("E_EMP", "E_MGR", "E_LEADER"):
+        denied = client.get(
+            f"{BASE}/analytics/employees",
+            params={"dimension": "all"},
+            headers=_headers(employee_id),
+        )
+        assert denied.status_code == 403
