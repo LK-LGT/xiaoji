@@ -84,7 +84,7 @@ const alternatives = [
     path: '/system/department-modules',
   },
   {
-    label: '员工管理',
+    label: '员工花名册',
     desc: '维护员工状态与归属部门 —— 员工状态会直接影响可见范围',
     path: '/system/employees',
   },

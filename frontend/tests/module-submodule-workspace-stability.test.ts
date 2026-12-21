@@ -212,10 +212,10 @@ test('非板块路径的面包屑不受影响', () => {
    *    因为板块页要让人一眼看出「我还在原来那个端里」，这正是本次修复的目的。
    */
   const nav = resolveBreadcrumbNavigation({ path: '/system/employees' }, '/system/dashboard', panMenu())
-  assert.equal(nav.title, '员工管理')
+  assert.equal(nav.title, '员工花名册')
   assert.deepEqual(
     nav.breadcrumbs.map((item) => item.title),
-    ['管理工作台', '员工管理'],
+    ['管理工作台', '员工花名册'],
   )
 })
 

@@ -21,6 +21,11 @@ export interface WorkspaceMenuItem {
    * ⚠️ **留空 = 不做板块限制**（通用功能对所有部门开放）。
    */
   module?: string
+  /**
+   * 子菜单（如系统端「员工管理」分组）。
+   * 有 children 时该项是分组标题（path 为空），不直接跳转。
+   */
+  children?: readonly WorkspaceMenuItem[]
 }
 
 export interface WorkspaceDefinition {
@@ -43,10 +48,17 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
     items: [
       { label: '管理工作台', path: '/system/dashboard', icon: '▦', permission: 'system:dashboard:view' },
       { label: '考核方案管理', path: '/system/performance-schemes', icon: '', permission: 'performance:schemes:manage' },
-      { label: '员工注册', path: '/system/employee-register', icon: '+', permission: 'system:employee:register' },
-      { label: '员工管理', path: '/system/employees', icon: '♙', permission: 'system:employee:view' },
-      // ★ 2026-12-21：增员需求（HR / 管理员审批端入口）
-      { label: '增员需求', path: '/system/headcount-requests', icon: '⊕', permission: 'system:headcount-request:view' },
+      // ★ 2026-12-21：人事侧「员工管理」分组菜单（仅 HR / 管理员有权限）
+      {
+        label: '员工管理', path: '', icon: '♙', permission: '',
+        children: [
+          { label: '员工花名册', path: '/system/employees', icon: '♙', permission: 'system:employee:view' },
+          { label: '增员需求', path: '/system/headcount-requests', icon: '⊕', permission: 'system:headcount-request:view' },
+          { label: '入职办理', path: '/system/employee-register', icon: '+', permission: 'system:employee:register' },
+          { label: '转正/调动', path: '/system/employee-transfers', icon: '⇄', permission: 'system:employee:view' },
+          { label: '离职管理', path: '/system/employee-offboarding', icon: '⊖', permission: 'system:employee:view' },
+        ],
+      },
       { label: '部门/项目组', path: '/system/orgs', icon: '⌘', permission: 'system:org:view' },
       // ⚠️⚠️ **「角色管理」/「权限管理」已下线**（2026-11-26）
       //
@@ -344,7 +356,7 @@ export function resolveActiveWorkspace(
     return matched
   }
   const owned = fallbackWorkspaces.find((workspace) =>
-    workspace.items.some((item) => item.path === path),
+    flattenMenuItems(workspace.items).some((item) => item.path === path),
   )
   if (owned) return owned
   if (matched) return matched
@@ -367,13 +379,52 @@ export function resolveActiveWorkspace(
  * ⚠️ **2026-11-24** —— 「剪辑工作量」已从写死清单里移除
  * ⇒ 它由 ``moduleMenuItems`` 动态渲染。
  */
+export function flattenMenuItems(
+  items: readonly WorkspaceMenuItem[] = [],
+): WorkspaceMenuItem[] {
+  return items.flatMap((item) =>
+    item.children?.length ? flattenMenuItems(item.children) : [item],
+  )
+}
+
+function isVisibleMenuItem(
+  item: WorkspaceMenuItem,
+  permissions: readonly string[],
+  modules: readonly string[],
+) {
+  return hasPermission(permissions, item.permission) && hasModule(modules, item.module)
+}
+
+/**
+ * 侧边栏顶层菜单（保留嵌套分组）。
+ * 分组项只有在至少一个子项可见时才保留，避免出现空分组标题。
+ */
+export function visibleWorkspaceEntries(
+  workspace: WorkspaceDefinition,
+  permissions: readonly string[],
+  modules: readonly string[] = [],
+): WorkspaceMenuItem[] {
+  const entries: WorkspaceMenuItem[] = []
+  for (const item of workspace.items) {
+    if (item.children?.length) {
+      if (!hasModule(modules, item.module)) continue
+      if (item.permission && !hasPermission(permissions, item.permission)) continue
+      const children = item.children.filter((child) => isVisibleMenuItem(child, permissions, modules))
+      if (children.length) entries.push({ ...item, children })
+      continue
+    }
+    if (isVisibleMenuItem(item, permissions, modules)) entries.push(item)
+  }
+  return entries
+}
+
 export function visibleWorkspaceItems(
   workspace: WorkspaceDefinition,
   permissions: readonly string[],
   modules: readonly string[] = [],
 ) {
-  return workspace.items.filter((item) =>
-    hasPermission(permissions, item.permission) && hasModule(modules, item.module),
+  return flattenMenuItems(workspace.items).filter((item) =>
+    isVisibleMenuItem(item, permissions, modules),
   )
 }
 
@@ -442,8 +493,8 @@ export function canAccessPath(
   // ① 写死清单里的菜单项（通用功能）
   const workspace = workspaceForPath(path)
   if (workspace) {
-    const item = workspace.items.find((entry) =>
-      entry.path === path || path.startsWith(`${entry.path}/`),
+    const item = flattenMenuItems(workspace.items).find((entry) =>
+      entry.path && (entry.path === path || path.startsWith(`${entry.path}/`)),
     )
     if (item) return hasModule(modules, item.module)
   }

@@ -108,7 +108,7 @@ describe('给出了可用的替代入口', () => {
 
     expect(text).toContain('部门功能板块')
     expect(text).toContain('部门/项目组')
-    expect(text).toContain('员工管理')
+    expect(text).toContain('员工花名册')
   })
 
   test('点「前往」会真的跳转', async () => {

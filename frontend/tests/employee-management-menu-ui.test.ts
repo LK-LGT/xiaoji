@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import {
+  availableWorkspaces,
+  canAccessPath,
+  visibleWorkspaceEntries,
+  visibleWorkspaceItems,
+} from '../src/navigation/workspaces.ts'
+import { resolveBreadcrumbNavigation } from '../src/navigation/breadcrumbs.ts'
+
+const appShell = readFileSync(
+  fileURLToPath(new URL('../src/components/AppShell.vue', import.meta.url)),
+  'utf8',
+)
+const router = readFileSync(
+  fileURLToPath(new URL('../src/router/index.ts', import.meta.url)),
+  'utf8',
+)
+
+const HR_PERMISSIONS = [
+  'system:dashboard:view',
+  'system:employee:view',
+  'system:employee:register',
+  'system:headcount-request:view',
+]
+
+test('系统端「员工管理」收起为分组菜单，按顺序包含五个子菜单', () => {
+  const system = availableWorkspaces(HR_PERMISSIONS)[0]
+  assert.ok(system)
+
+  const entries = visibleWorkspaceEntries(system, HR_PERMISSIONS)
+  const group = entries.find((entry) => entry.label === '员工管理')
+  assert.ok(group, '系统端应存在「员工管理」分组')
+  assert.deepEqual(
+    group.children?.map((child) => [child.label, child.path]),
+    [
+      ['员工花名册', '/system/employees'],
+      ['增员需求', '/system/headcount-requests'],
+      ['入职办理', '/system/employee-register'],
+      ['转正/调动', '/system/employee-transfers'],
+      ['离职管理', '/system/employee-offboarding'],
+    ],
+  )
+  assert.equal(
+    entries.some((entry) => entry.path === '/system/employees'),
+    false,
+    '员工管理相关入口不再平铺在顶层',
+  )
+  assert.equal(
+    entries.some((entry) => entry.path === '/system/headcount-requests'),
+    false,
+    '增员需求应位于员工管理分组下',
+  )
+})
+
+test('分组内子菜单按权限过滤，无任何可见子项时隐藏分组', () => {
+  const system = availableWorkspaces(HR_PERMISSIONS)[0]
+  assert.ok(system)
+
+  const onlyDirectory = visibleWorkspaceEntries(system, ['system:employee:view'])
+  const group = onlyDirectory.find((entry) => entry.label === '员工管理')
+  assert.ok(group)
+  assert.deepEqual(
+    group.children?.map((child) => child.label),
+    ['员工花名册', '转正/调动', '离职管理'],
+  )
+
+  const noEmployeePermission = visibleWorkspaceEntries(system, ['system:dashboard:view'])
+  assert.equal(noEmployeePermission.some((entry) => entry.label === '员工管理'), false)
+  assert.equal(
+    visibleWorkspaceItems(system, HR_PERMISSIONS).some((item) => item.path === '/system/headcount-requests'),
+    true,
+    '扁平菜单项仍包含分组内的可见子项',
+  )
+})
+
+test('分组子菜单路由可被访问守卫和面包屑识别', () => {
+  assert.equal(canAccessPath('/system/employee-transfers'), true)
+  assert.equal(resolveBreadcrumbNavigation({ path: '/system/employees' }).title, '员工花名册')
+  assert.equal(resolveBreadcrumbNavigation({ path: '/system/headcount-requests' }).title, '增员需求')
+  assert.equal(resolveBreadcrumbNavigation({ path: '/system/employee-register' }).title, '入职办理')
+  assert.equal(resolveBreadcrumbNavigation({ path: '/system/employee-transfers' }).title, '转正/调动')
+  assert.equal(resolveBreadcrumbNavigation({ path: '/system/employee-offboarding' }).title, '离职管理')
+  assert.match(router, /import EmployeeTransfers from '@\/views\/system\/EmployeeTransfers\.vue'/)
+  assert.match(router, /import EmployeeOffboarding from '@\/views\/system\/EmployeeOffboarding\.vue'/)
+  assert.match(router, /\/system\/employee-transfers', EmployeeTransfers, \{ permission: 'system:employee:view' \}/)
+  assert.match(router, /\/system\/employee-offboarding', EmployeeOffboarding, \{ permission: 'system:employee:view' \}/)
+})
+
+test('侧边栏渲染嵌套分组标题与缩进子菜单', () => {
+  assert.match(appShell, /visibleWorkspaceEntries/)
+  assert.match(appShell, /nav-group--sub/)
+  assert.match(appShell, /nav-link--sub/)
+  assert.match(appShell, /item\.children\?\.length/)
+})

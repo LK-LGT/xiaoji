@@ -55,9 +55,11 @@ function workspaceTitleForPath(homePath: string): string | undefined {
 }
 
 const SECTION_TITLES: Record<string, string> = {
-  '/system/employee-register': '员工注册',
-  '/system/employees': '员工管理',
+  '/system/employee-register': '入职办理',
+  '/system/employees': '员工花名册',
   '/system/headcount-requests': '增员需求',
+  '/system/employee-transfers': '转正/调动',
+  '/system/employee-offboarding': '离职管理',
   '/system/orgs': '部门/项目组',
   // ⚠️ **「角色管理」/「权限管理」已下线**（2026-11-26）——
   //    路由保留但指向「已下线说明页」⇒ 面包屑也该说清楚，

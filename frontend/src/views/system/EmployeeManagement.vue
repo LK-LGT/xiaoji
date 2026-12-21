@@ -3,14 +3,14 @@
     <div class="page-header">
       <div>
         <span class="eyebrow">EMPLOYEE DIRECTORY</span>
-        <h1 class="page-title">员工管理</h1>
-        <p class="page-subtitle">维护员工归属、直属负责人、角色和账号状态；新增员工仍从“员工注册”进入。</p>
+        <h1 class="page-title">员工花名册</h1>
+        <p class="page-subtitle">维护员工归属、直属负责人、角色和账号状态；新入职员工请从“入职办理”进入。</p>
       </div>
       <div class="toolbar">
         <el-button @click="downloadTemplate">下载模板</el-button>
         <el-upload :auto-upload="false" :show-file-list="false" accept=".xlsx,.xls" :on-change="handleImport"><el-button>导入</el-button></el-upload>
         <el-button @click="exportList">导出</el-button>
-        <el-button type="primary" @click="router.push('/system/employee-register')">注册员工</el-button>
+        <el-button type="primary" @click="router.push('/system/employee-register')">入职办理</el-button>
       </div>
     </div>
 

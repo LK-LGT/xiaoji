@@ -79,6 +79,12 @@ button:focus-visible, a:focus-visible { outline: 3px solid rgb(216 137 53 / 38%)
 .nav-link--module { padding-left: 22px; font-size: 12.5px; }
 .nav-link--module .nav-icon { width: 16px; font-size: 13px; }
 
+/* 写死的嵌套菜单分组（如员工管理 → 员工花名册/增员需求/入职办理…） */
+.nav-group--sub { margin-top: 12px; gap: 3px; }
+.nav-title--sub { padding: 0 11px 4px; color: #8ea9ba; font-size: 11px; letter-spacing: .04em; text-transform: none; }
+.nav-link--sub { padding-left: 22px; font-size: 12.5px; }
+.nav-link--sub .nav-icon { width: 16px; font-size: 13px; }
+
 .nav-link { display: flex; align-items: center; gap: 11px; min-height: 39px; padding: 9px 11px; border: 1px solid transparent; border-radius: 9px; color: #b9cbd7; text-decoration: none; font-size: 13px; transition: .18s ease; }
 .nav-link:hover { color: #fff; background: rgb(120 175 210 / 10%); }
 .nav-link.router-link-active { color: #fff; border-color: rgb(216 137 53 / 25%); background: linear-gradient(90deg, rgb(216 137 53 / 20%), rgb(216 137 53 / 5%)); }

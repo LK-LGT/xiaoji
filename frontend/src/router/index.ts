@@ -83,6 +83,8 @@ import ExportTasks from '@/views/department/ExportTasks.vue'
 import SystemDashboard from '@/views/system/SystemDashboard.vue'
 import EmployeeRegister from '@/views/system/EmployeeRegister.vue'
 import EmployeeManagement from '@/views/system/EmployeeManagement.vue'
+import EmployeeTransfers from '@/views/system/EmployeeTransfers.vue'
+import EmployeeOffboarding from '@/views/system/EmployeeOffboarding.vue'
 import OrgManagement from '@/views/system/OrgManagement.vue'
 // ⚠️ **「角色管理」/「权限管理」已下线**（2026-11-26）
 //
@@ -290,6 +292,8 @@ const router = createRouter({
     withAppShell('/system/dashboard', SystemDashboard, { permission: 'system:dashboard:view' }, '/dashboard'),
     withAppShell('/system/employee-register', EmployeeRegister, { permission: 'system:employee:register' }),
     withAppShell('/system/employees', EmployeeManagement, { permission: 'system:employee:view' }, '/system/users'),
+    withAppShell('/system/employee-transfers', EmployeeTransfers, { permission: 'system:employee:view' }),
+    withAppShell('/system/employee-offboarding', EmployeeOffboarding, { permission: 'system:employee:view' }),
     withAppShell('/system/orgs', OrgManagement, { permission: 'system:org:view' }),
     // ⚠️ **「角色管理」/「权限管理」已下线**（2026-11-26）——
     //    路由保留（老链接不 404），但指向「已下线说明页」。

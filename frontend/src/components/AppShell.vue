@@ -59,16 +59,30 @@
         <nav class="sidebar-nav" aria-label="主导航">
           <div v-if="activeWorkspace" class="nav-group">
             <div class="nav-title">{{ activeWorkspace.title }}</div>
-            <router-link
-              v-for="item in activeItems"
-              :key="item.path"
-              class="nav-link"
-              :to="item.path"
-              @click="sidebarOpen = false"
-            >
-              <span class="nav-icon">{{ item.icon }}</span><span>{{ item.label }}</span>
-              <span v-if="menuBadge(item.path)" class="nav-badge">{{ badgeText(menuBadge(item.path)) }}</span>
-            </router-link>
+            <template v-for="item in activeEntries" :key="item.path || item.label">
+              <div v-if="item.children?.length" class="nav-group nav-group--sub">
+                <div class="nav-title nav-title--sub">{{ item.label }}</div>
+                <router-link
+                  v-for="child in item.children"
+                  :key="child.path"
+                  class="nav-link nav-link--sub"
+                  :to="child.path"
+                  @click="sidebarOpen = false"
+                >
+                  <span class="nav-icon">{{ child.icon }}</span><span>{{ child.label }}</span>
+                  <span v-if="menuBadge(child.path)" class="nav-badge">{{ badgeText(menuBadge(child.path)) }}</span>
+                </router-link>
+              </div>
+              <router-link
+                v-else
+                class="nav-link"
+                :to="item.path"
+                @click="sidebarOpen = false"
+              >
+                <span class="nav-icon">{{ item.icon }}</span><span>{{ item.label }}</span>
+                <span v-if="menuBadge(item.path)" class="nav-badge">{{ badgeText(menuBadge(item.path)) }}</span>
+              </router-link>
+            </template>
 
             <!--
               ★ **动态板块菜单**（2026-11-24）
@@ -237,7 +251,7 @@ import {
   hasPermission,
   isModuleSubmodulePath,
   resolveActiveWorkspace,
-  visibleWorkspaceItems,
+  visibleWorkspaceEntries,
   type WorkspaceId,
 } from '@/navigation/workspaces'
 import { useAuthStore } from '@/stores/auth'
@@ -331,8 +345,8 @@ const activeWorkspace = computed(() => resolveActiveWorkspace(
   rememberedWorkspaceId.value,
 ))
 
-const activeItems = computed(() => activeWorkspace.value
-  ? visibleWorkspaceItems(activeWorkspace.value, userPermissions.value, userModules.value)
+const activeEntries = computed(() => activeWorkspace.value
+  ? visibleWorkspaceEntries(activeWorkspace.value, userPermissions.value, userModules.value)
   : [])
 
 /**

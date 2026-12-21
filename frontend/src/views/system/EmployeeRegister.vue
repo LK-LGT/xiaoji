@@ -3,15 +3,15 @@
     <div class="page-header">
       <div>
         <span class="eyebrow">EMPLOYEE ACCOUNT</span>
-        <h1 class="page-title">员工注册</h1>
-        <p class="page-subtitle">管理员直接创建员工账号。系统自动生成8位数字账号与随机初始口令；员工首次登录后必须修改密码。</p>
+        <h1 class="page-title">入职办理</h1>
+        <p class="page-subtitle">为新员工办理入职并创建账号。系统自动生成8位数字账号与随机初始口令；员工首次登录后必须修改密码。</p>
       </div>
-      <el-button @click="router.push('/system/employees')">进入员工管理</el-button>
+      <el-button @click="router.push('/system/employees')">查看员工花名册</el-button>
     </div>
 
     <div class="register-layout">
       <section class="section-card register-form-panel">
-        <div class="section-header"><div><h2>注册员工</h2><p>填写员工身份、组织归属和系统角色。</p></div></div>
+        <div class="section-header"><div><h2>办理入职</h2><p>填写员工身份、组织归属和系统角色。</p></div></div>
         <el-form ref="formRef" :model="form" :rules="rules" label-position="top" @submit.prevent>
           <div class="form-grid two-columns">
             <el-form-item label="姓名" prop="realName"><el-input v-model="form.realName" maxlength="80" placeholder="请输入员工姓名" /></el-form-item>
@@ -31,14 +31,14 @@
               </el-select>
             </el-form-item>
           </div>
-          <div class="form-actions"><el-button @click="reset">清空</el-button><el-button type="primary" :loading="saving" @click="submit">完成注册</el-button></div>
+          <div class="form-actions"><el-button @click="reset">清空</el-button><el-button type="primary" :loading="saving" @click="submit">完成入职</el-button></div>
         </el-form>
       </section>
 
       <aside class="register-result-panel">
         <template v-if="result">
           <div class="result-success-mark">✓</div>
-          <span>注册成功</span>
+          <span>入职办理成功</span>
           <h2>{{ result.realName }}</h2>
           <dl>
             <div><dt>登录账号</dt><dd>{{ result.username }} <el-button text type="primary" @click="copy(result.username)">复制</el-button></dd></div>
@@ -53,7 +53,7 @@
         <template v-else>
           <div class="register-empty-mark">8</div>
           <h2>数字账号自动生成</h2>
-          <p>注册成功后，这里会显示账号、初始密码和员工编号。管理员自行将登录信息告知员工。</p>
+          <p>入职办理成功后，这里会显示账号、初始密码和员工编号。管理员自行将登录信息告知员工。</p>
         </template>
       </aside>
     </div>
@@ -100,7 +100,7 @@ async function submit() {
     result.value = await registerEmployee({ realName: form.realName, mobile: form.mobile, positionName: form.positionName, deptId: form.deptId!, directLeaderId: form.directLeaderId, roleId: form.roleId! })
     ElMessage.success('员工账号已创建')
     reset(false)
-  } catch (error) { ElMessage.error(error instanceof Error ? error.message : '员工注册失败') }
+  } catch (error) { ElMessage.error(error instanceof Error ? error.message : '入职办理失败') }
   finally { saving.value = false }
 }
 function reset(clearResult = true) {
