@@ -583,6 +583,9 @@ class Settings(BaseSettings):
     #: 没有排班的部门（按部门名，逗号分隔，**包含全部下级部门**）。
     #: 这些部门只判「正常/缺卡」，不判迟到早退，且停发每日异常提醒。
     attendance_no_shift_departments: str = "版房,直播部,仓储部,客服部"
+    #: 周期提醒（周/月/核对）部门白名单（按部门名，逗号分隔，含全部下级部门）。
+    #: 留空 = 全公司在职员工；配置后未匹配到任何部门则不发送（避免误发全公司）。
+    attendance_period_notice_departments: str = ""
     #: 服务宕机后最多补跑几天
     attendance_period_notice_catchup_days: int = 2
     attendance_period_notice_max_attempts: int = 3

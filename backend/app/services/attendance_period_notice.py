@@ -128,6 +128,24 @@ def no_shift_department_ids(db: Session, *, exclude_configured: bool = True) -> 
     return {dept_id for dept_id in expanded if not book.is_configured_department(dept_id)}
 
 
+def period_notice_department_ids(db: Session) -> set[str] | None:
+    """周期提醒部门白名单（含全部下级部门）。
+
+    未配置返回 ``None``（不限部门）；配置了但一个部门名都没匹配上返回空集合，
+    调用方据此不发送，避免配置写错时静默变成全公司群发。
+    """
+    raw = str(getattr(settings, "attendance_period_notice_departments", "") or "")
+    names = {item.strip() for item in raw.split(",") if item.strip()}
+    if not names:
+        return None
+    rows = db.execute(select(Department.id, Department.name)).all()
+    root_ids = [str(dept_id) for dept_id, name in rows if str(name).strip() in names]
+    if not root_ids:
+        logger.warning("考勤周期提醒部门白名单配置未匹配到任何部门，本次不发送")
+        return set()
+    return set(_department_descendants(db, root_ids))
+
+
 def is_no_shift_employee(db: Session, department_id: str | None) -> bool:
     if not department_id:
         return False
@@ -806,6 +824,14 @@ def notify_period(
     web_base_url = web_base_url or _period_web_base_url()
 
     periods = build_periods(db, start, end)
+    allowed_dept_ids = period_notice_department_ids(db)
+    if allowed_dept_ids is not None:
+        periods = [
+            period
+            for period in periods
+            if period.employee.department_id
+            and str(period.employee.department_id) in allowed_dept_ids
+        ]
     result["candidate_count"] = len(periods)
     max_attempts = int(settings.attendance_period_notice_max_attempts)
 

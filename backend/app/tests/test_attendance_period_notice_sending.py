@@ -244,3 +244,88 @@ def test_scheduled_missing_punch_recorded_in_summary(db):
     rows = logs(db)
     assert rows[0].summary["missing"] == 1
     assert rows[0].summary["absent_days"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 部门白名单（2026-12-21）：先只给指定部门推
+# ---------------------------------------------------------------------------
+
+
+def add_dept(db, dept_id: str, name: str, parent_id: str | None = None):
+    from backend.app.domain.models import Department
+
+    dept = Department(id=dept_id, name=name, parent_id=parent_id, active=True)
+    db.add(dept)
+    db.commit()
+    return dept
+
+
+def test_notice_department_filter_limits_recipients_and_includes_subtree(db, monkeypatch):
+    from backend.app.services import attendance_period_notice as module
+
+    monkeypatch.setattr(
+        module.settings,
+        "attendance_period_notice_departments",
+        "AI技术部,人事行政部",
+    )
+    add_dept(db, "D_AI", "AI技术部")
+    add_dept(db, "D_HR", "人事行政部")
+    add_dept(db, "D_MEAL", "膳食组", "D_HR")
+    add_dept(db, "D_OTHER", "运营部")
+    add_employee(db, id="E_AI", open_id="ou_ai", department_id="D_AI")
+    add_employee(db, id="E_HR", open_id="ou_hr", department_id="D_HR")
+    add_employee(db, id="E_MEAL", open_id="ou_meal", department_id="D_MEAL")
+    add_employee(db, id="E_OTHER", open_id="ou_other", department_id="D_OTHER")
+    for emp_id in ("E_AI", "E_HR", "E_MEAL", "E_OTHER"):
+        add_late_day(db, emp_id)
+    client = FakeCardClient()
+
+    result = notify_period(db, "weekly", PERIOD, START, END, now=NOW, client=client)
+
+    assert result["candidate_count"] == 3
+    assert result["sent"] == 3
+    assert sorted(receive_id for receive_id, _ in client.sent) == [
+        "ou_ai",
+        "ou_hr",
+        "ou_meal",
+    ]
+    assert {log.employee_id for log in logs(db)} == {"E_AI", "E_HR", "E_MEAL"}
+
+
+def test_notice_department_filter_empty_means_all(db, monkeypatch):
+    from backend.app.services import attendance_period_notice as module
+
+    monkeypatch.setattr(module.settings, "attendance_period_notice_departments", "")
+    add_dept(db, "D_AI", "AI技术部")
+    add_dept(db, "D_OTHER", "运营部")
+    add_employee(db, id="E_AI", open_id="ou_ai", department_id="D_AI")
+    add_employee(db, id="E_OTHER", open_id="ou_other", department_id="D_OTHER")
+    add_late_day(db, "E_AI")
+    add_late_day(db, "E_OTHER")
+    client = FakeCardClient()
+
+    result = notify_period(db, "weekly", PERIOD, START, END, now=NOW, client=client)
+
+    assert result["candidate_count"] == 2
+    assert result["sent"] == 2
+
+
+def test_notice_department_filter_no_match_sends_nothing(db, monkeypatch, caplog):
+    from backend.app.services import attendance_period_notice as module
+
+    monkeypatch.setattr(
+        module.settings, "attendance_period_notice_departments", "不存在的部门"
+    )
+    add_employee(db, id="E1", open_id="ou_one")
+    add_late_day(db, "E1")
+    client = FakeCardClient()
+
+    with caplog.at_level(logging.WARNING):
+        result = notify_period(db, "weekly", PERIOD, START, END, now=NOW, client=client)
+
+    assert result["candidate_count"] == 0
+    assert result["sent"] == 0
+    assert client.sent == []
+    assert "部门白名单配置未匹配到任何部门" in "\n".join(
+        record.getMessage() for record in caplog.records
+    )
