@@ -526,6 +526,202 @@ def test_position_exempt_hosts_need_no_punch(org):
     assert summary.anomaly_counts == {}
 
 
+def test_position_exempt_covers_buyer_and_business_leads(org):
+    """买手主管、商务主管、主播免打卡；同部门普通买手仍需打卡。"""
+    payload = {
+        "rules": [
+            *DEFAULT_PAYLOAD["rules"],
+            {
+                "rule_key": "exempt_positions",
+                "rule_name": "岗位免打卡",
+                "rule_type": "exempt",
+                "config": {"positions": ["主播", "买手主管", "商务主管"]},
+                "enabled": True,
+                "sort_order": 9,
+                "departments": [],
+            },
+        ]
+    }
+    config.replace_rules(org, payload, operator_id="E_HR")
+    people = [
+        ("E_HOST2", "主播小李", "主播"),
+        ("E_BUY_LEAD2", "买手主管安娜", "买手主管"),
+        ("E_BIZ_LEAD", "商务主管李宝", "商务主管"),
+        ("E_BUYER", "普通买手", "买手"),
+    ]
+    for emp_id, name, position in people:
+        org.add(Employee(id=emp_id, name=name, position=position, department_id="D_OTHER"))
+    org.flush()
+    for emp_id, _name, _position in people:
+        org.add(
+            EmployeeShiftDay(
+                employee_id=emp_id, work_date=DAY, shift_id="S", is_workday=True
+            )
+        )
+    # 所有人当天没有任何打卡
+    org.commit()
+
+    book = config.load_rule_book(org)
+    for emp_id in ("E_HOST2", "E_BUY_LEAD2", "E_BIZ_LEAD"):
+        rule = config.resolve_employee_rule(
+            org.get(Employee, emp_id), "D_OTHER", book
+        )
+        assert rule.rule_type == judgment.RULE_EXEMPT, emp_id
+
+    buyer_rule = config.resolve_employee_rule(
+        org.get(Employee, "E_BUYER"), "D_OTHER", book
+    )
+    assert buyer_rule.rule_type != judgment.RULE_EXEMPT
+
+    data = attendance_management.build_management_dashboard(org, DAY)
+    records = {r["employee_id"]: r for r in data["records"]}
+    for emp_id in ("E_HOST2", "E_BUY_LEAD2", "E_BIZ_LEAD"):
+        assert records[emp_id]["status"] == "免打卡"
+        assert records[emp_id]["anomaly_types"] == []
+        summary = attendance_stats.AttendanceStatisticsService(org).summarize(
+            emp_id, DAY, DAY
+        )
+        assert summary.anomaly_counts == {}
+    abnormal_ids = {r["employee_id"] for r in data["abnormal_employees"]}
+    for emp_id in ("E_HOST2", "E_BUY_LEAD2", "E_BIZ_LEAD"):
+        assert emp_id not in abnormal_ids
+
+
+def test_migration_0062_appends_buyer_and_business_lead_positions(monkeypatch):
+    """0062 迁移确保主播/买手主管/商务主管都在岗位免打卡配置，幂等且保留自定义岗位。"""
+    import importlib.util
+    import json
+    import sys
+    from pathlib import Path
+
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "migrations"
+        / "versions"
+        / "0062_attendance_exempt_positions.py"
+    )
+    spec = importlib.util.spec_from_file_location("attendance_exempt_positions", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text(
+                """
+                CREATE TABLE attendance_department_rule (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    rule_key VARCHAR(64) NOT NULL UNIQUE,
+                    rule_name VARCHAR(128) NOT NULL,
+                    rule_type VARCHAR(32) NOT NULL,
+                    config JSON NOT NULL,
+                    enabled BOOLEAN NOT NULL,
+                    sort_order INTEGER NOT NULL,
+                    updated_by VARCHAR(64),
+                    created_at DATETIME NOT NULL,
+                    updated_at DATETIME NOT NULL
+                )
+                """
+            )
+        )
+        conn.execute(
+            sa.text(
+                """
+                INSERT INTO attendance_department_rule (
+                    rule_key, rule_name, rule_type, config, enabled,
+                    sort_order, created_at, updated_at
+                ) VALUES (
+                    'exempt_positions', '岗位免打卡', 'exempt', :config, 1,
+                    6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+                )
+                """
+            ),
+            {"config": json.dumps({"positions": ["自定义岗位"]})},
+        )
+        monkeypatch.setattr(module, "op", Operations(MigrationContext.configure(conn)))
+        module.upgrade()
+        module.upgrade()  # 幂等
+        raw = conn.execute(
+            sa.text(
+                "SELECT config FROM attendance_department_rule "
+                "WHERE rule_key = 'exempt_positions'"
+            )
+        ).scalar_one()
+        positions = json.loads(raw)["positions"] if isinstance(raw, str) else raw["positions"]
+        assert positions == ["自定义岗位", "主播", "买手主管", "商务主管"]
+
+        module.downgrade()
+        raw = conn.execute(
+            sa.text(
+                "SELECT config FROM attendance_department_rule "
+                "WHERE rule_key = 'exempt_positions'"
+            )
+        ).scalar_one()
+        positions = json.loads(raw)["positions"] if isinstance(raw, str) else raw["positions"]
+        assert positions == ["自定义岗位", "主播"]
+    engine.dispose()
+
+
+def test_migration_0062_creates_rule_when_missing(monkeypatch):
+    """0062 在规则缺失时补建，配置包含主播/买手主管/商务主管。"""
+    import importlib.util
+    import json
+    import sys
+    from pathlib import Path
+
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "migrations"
+        / "versions"
+        / "0062_attendance_exempt_positions.py"
+    )
+    spec = importlib.util.spec_from_file_location("attendance_exempt_positions2", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text(
+                """
+                CREATE TABLE attendance_department_rule (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    rule_key VARCHAR(64) NOT NULL UNIQUE,
+                    rule_name VARCHAR(128) NOT NULL,
+                    rule_type VARCHAR(32) NOT NULL,
+                    config JSON NOT NULL,
+                    enabled BOOLEAN NOT NULL,
+                    sort_order INTEGER NOT NULL,
+                    updated_by VARCHAR(64),
+                    created_at DATETIME NOT NULL,
+                    updated_at DATETIME NOT NULL
+                )
+                """
+            )
+        )
+        monkeypatch.setattr(module, "op", Operations(MigrationContext.configure(conn)))
+        module.upgrade()
+        raw = conn.execute(
+            sa.text(
+                "SELECT config FROM attendance_department_rule "
+                "WHERE rule_key = 'exempt_positions'"
+            )
+        ).scalar_one()
+        positions = json.loads(raw)["positions"] if isinstance(raw, str) else raw["positions"]
+        assert positions == ["主播", "买手主管", "商务主管"]
+    engine.dispose()
+
+
 def test_sync_generate_evidence_with_configured_rule_and_shift(org):
     """配置了规则且有排班的员工：同步生成证据不能因 month_bounds_of 调用报错。
 

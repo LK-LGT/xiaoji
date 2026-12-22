@@ -173,6 +173,43 @@ def test_fixed_boundary_and_buffer():
     assert out[d2].status == j.STATUS_NORMAL
 
 
+def test_fixed_uses_record_shift_times_over_rule_default():
+    """买手固定班默认 11:00-20:00，但个人排班为 10:00-19:00 时按排班时间判定。"""
+    d = date(2026, 12, 14)
+    shift_in = ts(d, 10, 0)
+    shift_out = ts(d, 19, 0)
+    recs = [
+        rec(
+            d,
+            in_time=shift_in,
+            out_time=shift_out,
+            shift_in=shift_in,
+            shift_out=shift_out,
+        )
+    ]
+    out = j.judge_month({d: recs}, {d: shift_day(d)}, set(), FIXED, today=TODAY)
+    assert out[d].status == j.STATUS_NORMAL
+    assert out[d].anomaly_types == ()
+
+
+def test_fixed_uses_record_shift_time_for_late():
+    d = date(2026, 12, 14)
+    shift_in = ts(d, 10, 0)
+    shift_out = ts(d, 19, 0)
+    recs = [
+        rec(
+            d,
+            in_time=ts(d, 10, 31),
+            out_time=shift_out,
+            shift_in=shift_in,
+            shift_out=shift_out,
+        )
+    ]
+    out = j.judge_month({d: recs}, {d: shift_day(d)}, set(), FIXED, today=TODAY)
+    assert out[d].status == j.STATUS_LATE
+    assert out[d].late_minutes == 31
+
+
 def test_buffer_triggers_on_count_and_keeps_later():
     days = j.month_range(2026, 12)
     recs = {}

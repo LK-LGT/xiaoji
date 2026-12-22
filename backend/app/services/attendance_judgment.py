@@ -416,22 +416,26 @@ def _judge_one(
                 cutoff_min = shift_in_ts // 60
             if shift_out_ts is not None:
                 required_out_min = shift_out_ts // 60
-        elif rule.rule_type in (RULE_FLEX_TIME, RULE_FIXED_TIME):
+        elif rule.rule_type == RULE_FIXED_TIME:
             start_min = rule.start_minute if rule.start_minute is not None else 0
             end_min = rule.end_minute if rule.end_minute is not None else 0
-            if rule.rule_type == RULE_FLEX_TIME and rule.late_grace_until_minute is not None:
+            # 固定班默认用部门规则时间；个人当天排班（飞书班次时间）不同时以排班为准，
+            # 例如买手部固定 11:00-20:00，个别买手排班 10:00-19:00。
+            cutoff_min = shift_in_ts // 60 if shift_in_ts is not None else base_min + start_min
+            required_out_min = shift_out_ts // 60 if shift_out_ts is not None else base_min + end_min
+        elif rule.rule_type == RULE_FLEX_TIME:
+            start_min = rule.start_minute if rule.start_minute is not None else 0
+            end_min = rule.end_minute if rule.end_minute is not None else 0
+            if rule.late_grace_until_minute is not None:
                 grace_min = base_min + rule.late_grace_until_minute
                 cutoff_min = max(grace_min, shift_in_ts // 60) if shift_in_ts is not None else grace_min
             else:
                 cutoff_min = base_min + start_min
-            if rule.rule_type == RULE_FLEX_TIME:
-                if check_in_ts is not None and rule.required_minutes:
-                    required_out_min = max(
-                        base_min + end_min,
-                        check_in_ts // 60 + int(rule.required_minutes),
-                    )
-                else:
-                    required_out_min = base_min + end_min
+            if check_in_ts is not None and rule.required_minutes:
+                required_out_min = max(
+                    base_min + end_min,
+                    check_in_ts // 60 + int(rule.required_minutes),
+                )
             else:
                 required_out_min = base_min + end_min
 

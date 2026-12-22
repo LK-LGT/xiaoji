@@ -583,7 +583,7 @@
               免打卡岗位（全局，逗号分隔，留空表示免打卡整个绑定部门）
               <el-input
                 :model-value="(rule.config.positions || []).join(', ')"
-                placeholder="主播"
+                placeholder="主播, 买手主管, 商务主管"
                 style="width: 220px"
                 @update:model-value="(value: string) => setExemptPositions(rule, value)"
               />
