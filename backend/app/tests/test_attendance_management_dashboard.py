@@ -531,6 +531,43 @@ def test_explicit_rest_schedule_excluded_from_expected(client, org):
     assert detail["E_REST2"]["status"] == "休息"
 
 
+def test_rest_schedule_with_punch_shows_attendance(client, org):
+    """旧口径：排休但实际打卡上班，计入实际出勤并展示工时，不再隐藏为休息。"""
+    org.add(_active_employee("E_REST3", "排休上班员工", "D_OTHER"))
+    org.flush()
+    org.add(
+        EmployeeShiftDay(
+            employee_id="E_REST3",
+            work_date=DAY,
+            shift_id="0",
+            is_workday=False,
+        )
+    )
+    org.add(
+        _attendance_record(
+            "E_REST3",
+            DAY,
+            in_result="Normal",
+            out_result="Normal",
+            check_in=_epoch(10),
+            check_out=_epoch(18),
+        )
+    )
+    org.flush()
+
+    data = _dashboard(client)
+    summary = data["summary"]
+    assert summary["expected_count"] == 7
+    assert summary["actual_count"] == 7
+    assert summary["rest_day_count"] == 1
+    detail = {row["employee_id"]: row for row in data["records"]}
+    assert detail["E_REST3"]["status"] == "休息日上班"
+    assert detail["E_REST3"]["work_hours"] == 8.0
+    actual_ids = {row["employee_id"] for row in data["drilldowns"]["actual_count"]}
+    assert "E_REST3" in actual_ids
+    assert summary["leave_count"] == 1
+
+
 def test_leave_on_formal_schedule_is_exempt_and_excluded(client, org):
     org.add(_active_employee("E_LEAVE", "请假员工"))
     org.flush()
@@ -592,6 +629,16 @@ def test_today_incomplete_punch_is_pending_not_absent(org):
     assert summary["actual_count"] == 1
     assert summary["absent_count"] == 0
     assert summary["missing_punch_count"] == 0
+    # 缺勤 = 应出勤但无任何打卡：当日尚未打卡也计入缺勤率与缺勤名单，但不计旷工
+    assert summary["absence_rate"] == pytest.approx(0.5, abs=1e-4)
+    assert {
+        row["employee_id"] for row in data["drilldowns"]["absence_rate"]
+    } == {"E_TODAY0"}
+    assert data["drilldowns"]["absent_count"] == []
+    dept_rows = {row["department_name"]: row for row in data["department_attendance_stats"]}
+    dept_row = next(row for row in dept_rows.values() if row["expected_count"] == 2)
+    assert dept_row["absent_count"] == 1
+    assert dept_row["absence_rate"] == pytest.approx(0.5, abs=1e-4)
     assert data["abnormal_employees"] == []
     detail = {row["employee_id"]: row for row in data["records"]}
     assert detail["E_TODAY0"]["status"] == "待打上班卡"

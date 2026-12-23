@@ -29,6 +29,7 @@ UTC8 = timezone(timedelta(hours=8))
 # 状态常量（与 attendance_management 现有中文状态保持一致）
 STATUS_UNSCHEDULED = "未排班"
 STATUS_REST = "休息"
+STATUS_REST_WORK = "休息日上班"
 STATUS_PENDING_IN = "待打上班卡"
 STATUS_PENDING_OUT = "待打下班卡"
 # 兼容旧引用：不再作为统一展示文案
@@ -249,7 +250,21 @@ def _judge_one(
     if state == "unassigned":
         return _empty_day(day, STATUS_UNSCHEDULED)
     if state == "rest":
-        return _empty_day(day, STATUS_REST)
+        # 排休但实际有打卡（含加班班段）：视为休息日上班，不计应出勤/异常，但计实际出勤与工时
+        punched = any(
+            _ts(row, "check_in_time") is not None or _ts(row, "check_out_time") is not None
+            for row in records
+        )
+        if not punched:
+            return _empty_day(day, STATUS_REST)
+        rest_work_hours = sum(_record_work_hours(row) for row in records)
+        return DayJudgment(
+            work_date=day,
+            status=STATUS_REST_WORK,
+            work_hours=round(rest_work_hours, 4),
+            expected=False,
+            actual=True,
+        )
     if on_leave:
         return _empty_day(day, STATUS_LEAVE)
     if day > today:
@@ -360,20 +375,22 @@ def _judge_one(
     late_minutes = 0
     early_minutes = 0
 
-    # 待打卡：当天（或未来）不完整 → 不判迟到/早退/缺卡
+    # 待打卡：当天（或未来）不完整 → 状态保留待打卡，旷工/普通缺卡不结算；
+    # 但已经可观察到的迟到/早退以及飞书明确标记 Lack 的缺卡要实时计入统计。
     pending = day >= today and (not in_present or not out_present)
-    if pending:
-        return DayJudgment(
-            work_date=day,
-            status=STATUS_PENDING_OUT if in_present else STATUS_PENDING_IN,
-            raw_anomaly_types=raw_types,
-            work_hours=round(work_hours, 4),
-            expected=True,
-            actual=actual,
-            missing_ends=tuple(missing_ends),
-        )
+    explicit_lack = any(
+        (state_in == "absent" and _result(row, "check_in_result") == _LACK)
+        or (state_out == "absent" and _result(row, "check_out_result") == _LACK)
+        for row, state_in, state_out in row_end_states
+    )
 
-    if not in_present and not out_present and not in_waived and not out_waived:
+    if (
+        not pending
+        and not in_present
+        and not out_present
+        and not in_waived
+        and not out_waived
+    ):
         if segment_missing and len(work_records) > 1:
             # 多段班次整体两端都无打卡仍按旷工
             pass
@@ -387,7 +404,9 @@ def _judge_one(
             missing_ends=("in", "out"),
         )
 
-    if missing_in or missing_out or segment_missing:
+    if not pending and (missing_in or missing_out or segment_missing):
+        anomalies.add(ANOMALY_MISSING)
+    if pending and explicit_lack:
         anomalies.add(ANOMALY_MISSING)
 
     if not hours_only:
@@ -457,7 +476,9 @@ def _judge_one(
             early_minutes = 0
 
     ordered_types = tuple(key for key in ANOMALY_ORDER if key in anomalies)
-    if ANOMALY_LATE in anomalies:
+    if pending:
+        status = STATUS_PENDING_OUT if in_present else STATUS_PENDING_IN
+    elif ANOMALY_LATE in anomalies:
         status = STATUS_LATE
     elif ANOMALY_EARLY in anomalies:
         status = STATUS_EARLY
@@ -481,6 +502,8 @@ def _judge_one(
 
 
 def _recompute_status(j: DayJudgment, anomaly_types: tuple[str, ...]) -> str:
+    if j.status in (STATUS_PENDING_IN, STATUS_PENDING_OUT):
+        return j.status
     if ANOMALY_LATE in anomaly_types:
         return STATUS_LATE
     if ANOMALY_EARLY in anomaly_types:

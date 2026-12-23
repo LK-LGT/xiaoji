@@ -16,6 +16,7 @@ SCENES = {
     "N13": ("互评逾期催办", "{label}，请尽快提交。", "TODO", "/performance/scheme-filling"),
     "N14": ("考核逾期催办", "{label}已逾期，请立即完成。", "TODO", "/performance"),
     "N15": ("考勤异常日报", "{label}，请查看当日考勤异常明细。", "NOTICE", "/system/attendance-management"),
+    "N16": ("排班打卡对冲提醒", "{label}，请确认是否需要调整排班或假期。", "NOTICE", "/system/attendance-management"),
 }
 
 

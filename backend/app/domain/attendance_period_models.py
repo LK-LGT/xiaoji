@@ -43,6 +43,8 @@ NOTICE_REMIND = "remind"
 NOTICE_LOCK = "lock"
 #: 人事部每日考勤异常日报；period_key = 日期 YYYY-MM-DD
 NOTICE_HR_DAILY = "hr_daily"
+#: 排班与打卡对冲提醒（排休/请假但实际有打卡）；period_key = 日期 YYYY-MM-DD
+NOTICE_REST_WORK = "rest_work"
 
 
 class AttendancePeriodNoticeLog(Base):

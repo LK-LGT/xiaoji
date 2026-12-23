@@ -372,6 +372,35 @@ def test_exempt_supervisor():
     assert unassigned[d].expected is False
 
 
+def test_rest_day_with_punch_counts_as_rest_work_without_anomaly():
+    d = date(2026, 12, 10)
+    records = [
+        rec(
+            d,
+            task_shift_type=1,
+            in_time=ts(d, 11, 30),
+            out_time=ts(d, 19, 0),
+            anomaly_types=["late", "missing_punch"],
+        )
+    ]
+    out = j.judge_month(
+        {d: records}, {d: shift_day(d, work=False)}, set(), FLEX, today=TODAY
+    )
+    assert out[d].status == j.STATUS_REST_WORK
+    assert out[d].expected is False
+    assert out[d].actual is True
+    assert out[d].work_hours == 7.5
+    assert out[d].anomaly_types == ()
+
+    # 休息日无实际打卡仍为休息
+    no_punch = [rec(d, in_result="NoNeedCheck", out_result="NoNeedCheck")]
+    rest = j.judge_month(
+        {d: no_punch}, {d: shift_day(d, work=False)}, set(), FLEX, today=TODAY
+    )
+    assert rest[d].status == j.STATUS_REST
+    assert rest[d].actual is False
+
+
 # ── 请假 / 多段 / 加班 / 待打卡 / 未来 ──
 
 

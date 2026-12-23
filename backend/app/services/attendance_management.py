@@ -108,6 +108,7 @@ def record_shift_time(record: AttendanceRecord) -> str | None:
 
 STATUS_UNSCHEDULED = "未排班"
 STATUS_REST = "休息"
+STATUS_REST_WORK = "休息日上班"
 STATUS_PENDING = "待打卡"
 STATUS_PENDING_IN = "待打上班卡"
 STATUS_PENDING_OUT = "待打下班卡"
@@ -258,6 +259,9 @@ def classify_attendance_status(
     if state == SCHEDULE_UNASSIGNED:
         return STATUS_UNSCHEDULED
     if state == SCHEDULE_REST:
+        # 排休但实际有打卡：作为休息日上班展示，不隐藏该员工考勤
+        if any(has_punch(row) for row in records):
+            return STATUS_REST_WORK
         return STATUS_REST
     if approved_leave or any(is_rest_record(row) for row in records):
         return STATUS_LEAVE
@@ -380,6 +384,7 @@ def _drilldown_row(
             STATUS_EXEMPT,
             STATUS_LEAVE,
             STATUS_REST,
+            STATUS_REST_WORK,
             STATUS_UNSCHEDULED,
         }:
             labels = [status]
@@ -558,6 +563,7 @@ def build_management_dashboard(
     schedule_state_by_employee: dict[str, str] = {}
     status_by_employee: dict[str, str] = {}
     rest_ids: set[str] = set()
+    rest_work_ids: set[str] = set()
     personal_leave_ids: set[str] = set()
     annual_leave_ids: set[str] = set()
     effective_anomalies_by_employee: dict[str, list[str]] = {}
@@ -575,7 +581,10 @@ def build_management_dashboard(
         approved_leave = leave_type_by_employee.get(employee_id)
         engine_day = engine_day_by_employee.get(employee_id)
         if engine_day is not None:
-            if engine_day.status == attendance_engine.STATUS_REST:
+            if engine_day.status in (
+                attendance_engine.STATUS_REST,
+                attendance_engine.STATUS_REST_WORK,
+            ):
                 state = SCHEDULE_REST
             elif engine_day.status == attendance_engine.STATUS_UNSCHEDULED:
                 state = SCHEDULE_UNASSIGNED
@@ -602,13 +611,19 @@ def build_management_dashboard(
             )
         schedule_state_by_employee[employee_id] = state
         status_by_employee[employee_id] = status
-        if state == SCHEDULE_REST:
+        if state == SCHEDULE_REST and status == STATUS_REST:
             rest_ids.add(employee_id)
         elif approved_leave == LEAVE_TYPE_PERSONAL:
             personal_leave_ids.add(employee_id)
         elif approved_leave == LEAVE_TYPE_ANNUAL:
             annual_leave_ids.add(employee_id)
         if engine_day is not None:
+            if engine_day.status == attendance_engine.STATUS_REST_WORK:
+                rest_work_ids.add(employee_id)
+                work_records_by_employee[employee_id] = records
+                hours_by_employee[employee_id] = engine_day.work_hours
+                actual_ids.add(employee_id)
+                continue
             if not engine_day.expected:
                 continue
             expected_ids.add(employee_id)
@@ -617,6 +632,14 @@ def build_management_dashboard(
             if engine_day.actual:
                 actual_ids.add(employee_id)
         else:
+            if status == STATUS_REST_WORK:
+                rest_work_ids.add(employee_id)
+                work_records_by_employee[employee_id] = records
+                hours_by_employee[employee_id] = sum(
+                    record_work_hours(row) for row in records
+                )
+                actual_ids.add(employee_id)
+                continue
             if state != SCHEDULE_WORK or status == STATUS_LEAVE:
                 continue
             expected_ids.add(employee_id)
@@ -626,36 +649,51 @@ def build_management_dashboard(
             )
             if any(has_punch(row) for row in records):
                 actual_ids.add(employee_id)
-        if status == STATUS_ABSENT:
-            absent_ids.add(employee_id)
-        elif status == STATUS_LATE:
-            late_ids.add(employee_id)
-        elif status == STATUS_EARLY:
-            early_ids.add(employee_id)
-        elif status == STATUS_MISSING:
-            missing_ids.add(employee_id)
-        if employee_id in fallback_employee_ids and state == SCHEDULE_WORK:
-            # 旧口径按异常类型分别计数（同一人可同时迟到+缺卡）
-            work_records = [
-                row
-                for row in records
-                if not is_rest_record(row) and not is_pending_record(row)
-            ]
-            anomalies = {
-                key for row in work_records for key in (row.anomaly_types or [])
-            }
-            if any(has_punch(row) for row in work_records):
-                if "late" in anomalies:
-                    late_ids.add(employee_id)
-                if "early_leave" in anomalies:
-                    early_ids.add(employee_id)
-                if "missing_punch" in anomalies:
-                    missing_ids.add(employee_id)
+        if employee_id in effective_anomalies_by_employee:
+            # 规则引擎：迟到/早退/缺卡按生效 anomaly_types 分别计数（同一人可同时命中多项）；
+            # 旷工只看已结算状态（当日待打卡不会记旷工）。
+            if status == STATUS_ABSENT:
+                absent_ids.add(employee_id)
+            effective_types = effective_anomalies_by_employee[employee_id]
+            if attendance_engine.ANOMALY_LATE in effective_types:
+                late_ids.add(employee_id)
+            if attendance_engine.ANOMALY_EARLY in effective_types:
+                early_ids.add(employee_id)
+            if attendance_engine.ANOMALY_MISSING in effective_types:
+                missing_ids.add(employee_id)
+        else:
+            if status == STATUS_ABSENT:
+                absent_ids.add(employee_id)
+            elif status == STATUS_LATE:
+                late_ids.add(employee_id)
+            elif status == STATUS_EARLY:
+                early_ids.add(employee_id)
+            elif status == STATUS_MISSING:
+                missing_ids.add(employee_id)
+            if employee_id in fallback_employee_ids and state == SCHEDULE_WORK:
+                # 旧口径按异常类型分别计数（同一人可同时迟到+缺卡）
+                work_records = [
+                    row
+                    for row in records
+                    if not is_rest_record(row) and not is_pending_record(row)
+                ]
+                anomalies = {
+                    key for row in work_records for key in (row.anomaly_types or [])
+                }
+                if any(has_punch(row) for row in work_records):
+                    if "late" in anomalies:
+                        late_ids.add(employee_id)
+                    if "early_leave" in anomalies:
+                        early_ids.add(employee_id)
+                    if "missing_punch" in anomalies:
+                        missing_ids.add(employee_id)
 
     expected_count = len(expected_ids)
     actual_count = len(actual_ids)
     attendance_rate = round(actual_count / expected_count, 4) if expected_count else 0.0
-    absence_rate = round(len(absent_ids) / expected_count, 4) if expected_count else 0.0
+    # 缺勤 = 应出勤但无任何打卡（含当日尚未打卡的待打卡人员）；旷工 absent_ids 单独统计
+    absence_ids = expected_ids - actual_ids
+    absence_rate = round(len(absence_ids) / expected_count, 4) if expected_count else 0.0
 
     # ── 部门维度聚合 ──
     dept_hours: dict[str | None, float] = defaultdict(float)
@@ -665,20 +703,21 @@ def build_management_dashboard(
     dept_late: dict[str | None, int] = defaultdict(int)
     dept_early: dict[str | None, int] = defaultdict(int)
     dept_missing: dict[str | None, int] = defaultdict(int)
-    for employee_id in expected_ids:
+    for employee_id in expected_ids | rest_work_ids:
         dept_id = employee_department.get(employee_id)
-        dept_expected[dept_id] += 1
+        if employee_id in expected_ids:
+            dept_expected[dept_id] += 1
+            if employee_id in absence_ids:
+                dept_absent[dept_id] += 1
+            if employee_id in late_ids:
+                dept_late[dept_id] += 1
+            if employee_id in early_ids:
+                dept_early[dept_id] += 1
+            if employee_id in missing_ids:
+                dept_missing[dept_id] += 1
         dept_hours[dept_id] += hours_by_employee.get(employee_id, 0.0)
         if employee_id in actual_ids:
             dept_actual[dept_id] += 1
-        if employee_id in absent_ids:
-            dept_absent[dept_id] += 1
-        if employee_id in late_ids:
-            dept_late[dept_id] += 1
-        if employee_id in early_ids:
-            dept_early[dept_id] += 1
-        if employee_id in missing_ids:
-            dept_missing[dept_id] += 1
 
     def dept_name(dept_id: str | None) -> str:
         if dept_id is None:
@@ -711,7 +750,8 @@ def build_management_dashboard(
 
     # 部门出勤率 / 缺勤率（按应出勤人数和缺勤人数计算，缺勤 = 应出勤但无任何打卡）
     department_attendance_stats = []
-    for dept_id, expected in dept_expected.items():
+    for dept_id in set(dept_expected) | set(dept_actual) | set(dept_hours):
+        expected = dept_expected.get(dept_id, 0)
         actual = dept_actual.get(dept_id, 0)
         absent = dept_absent.get(dept_id, 0)
         department_attendance_stats.append(
@@ -744,8 +784,6 @@ def build_management_dashboard(
         employee = employee_by_id[employee_id]
         dept_id = employee_department.get(employee_id)
         status = status_by_employee[employee_id]
-        if status not in abnormal_statuses:
-            continue
         work_records = records_by_employee.get(employee_id, [])
         if employee_id in effective_anomalies_by_employee:
             anomaly_list = list(effective_anomalies_by_employee[employee_id])
@@ -755,6 +793,24 @@ def build_management_dashboard(
                 for key in row.anomaly_types or []:
                     if key not in anomaly_list:
                         anomaly_list.append(key)
+        if status not in abnormal_statuses and not anomaly_list:
+            continue
+        display_status = status
+        if (
+            status
+            in (
+                attendance_engine.STATUS_PENDING_IN,
+                attendance_engine.STATUS_PENDING_OUT,
+            )
+            and anomaly_list
+        ):
+            # 当日待打卡但已命中异常（如迟到）：异常清单展示具体异常而非待打卡文案。
+            if attendance_engine.ANOMALY_LATE in anomaly_list:
+                display_status = attendance_engine.STATUS_LATE
+            elif attendance_engine.ANOMALY_EARLY in anomaly_list:
+                display_status = attendance_engine.STATUS_EARLY
+            elif attendance_engine.ANOMALY_MISSING in anomaly_list:
+                display_status = attendance_engine.STATUS_MISSING
         engine_day = engine_day_by_employee.get(employee_id)
         abnormal_employees.append(
             {
@@ -763,7 +819,7 @@ def build_management_dashboard(
                 "department_id": dept_id,
                 "department_name": dept_name(dept_id),
                 "work_date": target_date.isoformat(),
-                "status": status,
+                "status": display_status,
                 "anomaly_types": anomaly_list,
                 "raw_anomaly_types": list(raw_anomalies_by_employee.get(employee_id, [])),
                 "late_minutes": engine_day.late_minutes if engine_day else 0,
@@ -928,7 +984,7 @@ def build_management_dashboard(
 
     drilldowns = {
         "attendance_rate": drilldown_rows(actual_ids),
-        "absence_rate": drilldown_rows(absent_ids),
+        "absence_rate": drilldown_rows(absence_ids),
         "expected_count": drilldown_rows(expected_ids),
         "actual_count": drilldown_rows(actual_ids),
         "late_count": drilldown_rows(late_ids),

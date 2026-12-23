@@ -404,6 +404,9 @@ def _engine_day_status(
     elif status == "休息":
         kind = "rest"
         label = "休息（免打卡）"
+    elif status == "休息日上班":
+        kind = "normal"
+        label = "休息日上班"
     elif status in ("待打卡", "待打上班卡"):
         kind = "none"
         label = "待打上班卡"

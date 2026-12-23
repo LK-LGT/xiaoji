@@ -171,7 +171,7 @@
         <div class="section-header">
           <div>
             <h2>各部门出勤情况</h2>
-            <p class="muted-text">按部门展示应出勤、实际出勤、出勤率与缺勤率（缺勤 = 应出勤但无任何打卡）</p>
+            <p class="muted-text">按部门展示应出勤、实际出勤、缺勤人数、出勤率与缺勤率（缺勤 = 应出勤但无任何打卡，点击缺勤人数查看名单）</p>
           </div>
         </div>
         <el-table
@@ -187,6 +187,18 @@
           </el-table-column>
           <el-table-column label="实际出勤" width="80" align="right">
             <template #default="{ row }">{{ row.actual_count }}</template>
+          </el-table-column>
+          <el-table-column label="缺勤人数" width="90" align="right">
+            <template #default="{ row }">
+              <button
+                v-if="row.absent_count > 0"
+                type="button"
+                class="dept-absence-link"
+                :title="`查看${row.department_name}缺勤名单`"
+                @click="openDrilldown('absence_rate', row.department_name)"
+              >{{ row.absent_count }}</button>
+              <span v-else>0</span>
+            </template>
           </el-table-column>
           <el-table-column label="出勤率" width="90" align="right">
             <template #default="{ row }">
@@ -253,28 +265,8 @@
       </div>
     </div>
 
-    <!-- 图表：各部门工时分布 / 各部门迟到统计 / 工时排行榜 -->
+    <!-- 图表：各部门迟到统计 / 工时排行榜 -->
     <div class="chart-grid mt16">
-      <div class="section-card">
-        <div class="section-header">
-          <h2>各部门工时分布</h2>
-          <span class="muted-text">单位：小时 · 合计 {{ summary.total_work_hours.toFixed(1) }}h</span>
-        </div>
-        <div v-if="departmentHours.length" class="bar-list">
-          <div v-for="row in departmentHours" :key="row.department_name" class="bar-row">
-            <span class="bar-label">{{ row.department_name }}</span>
-            <div class="bar-track">
-              <div
-                class="bar-fill hours"
-                :style="{ width: `${barWidth(row.total_hours || 0, maxDepartmentHours)}%` }"
-              />
-            </div>
-            <span class="bar-value">{{ (row.total_hours || 0).toFixed(1) }}h</span>
-          </div>
-        </div>
-        <p v-else class="muted-text empty-tip">当日暂无部门工时数据</p>
-      </div>
-
       <div class="section-card">
         <div class="section-header">
           <h2>各部门迟到统计</h2>
@@ -719,43 +711,6 @@ const summary = computed(() => {
     total_work_hours: roundHours(base.total_work_hours + extra, 2),
   }
 })
-const departmentHours = computed<AttendanceDepartmentStat[]>(() => {
-  const base = dashboard.value?.department_hours ?? []
-  const byDepartment = liveHourStats.value.byDepartment
-  if (byDepartment.size === 0) return base
-  const rows = base.map((row) => {
-    const extra = byDepartment.get(row.department_id)?.hours ?? 0
-    if (extra <= 0) return row
-    return {
-      ...row,
-      total_hours: roundHours((row.total_hours || 0) + extra, 2),
-    }
-  })
-  const knownIds = new Set(base.map((row) => row.department_id))
-  const recordsByDept = new Map<string | null, AttendanceManagementRecord>()
-  for (const record of dashboard.value?.records ?? []) {
-    if (!recordsByDept.has(record.department_id)) {
-      recordsByDept.set(record.department_id, record)
-    }
-  }
-  for (const [departmentId, extra] of byDepartment) {
-    if (knownIds.has(departmentId) || extra.hours <= 0) continue
-    const sample = recordsByDept.get(departmentId)
-    if (!sample) continue
-    rows.push({
-      department_id: departmentId,
-      department_name: sample.department_name,
-      total_hours: roundHours(extra.hours, 2),
-      employee_count: extra.employeeIds.size,
-    })
-  }
-  rows.sort(
-    (a, b) =>
-      (b.total_hours || 0) - (a.total_hours || 0) ||
-      a.department_name.localeCompare(b.department_name, 'zh-CN'),
-  )
-  return rows
-})
 const departmentLateStats = computed<AttendanceDepartmentStat[]>(
   () => dashboard.value?.department_late_stats ?? [],
 )
@@ -921,7 +876,7 @@ function clearRecordFilters() {
 
 const DRILLDOWN_LABELS: Record<AttendanceDrilldownMetric, string> = {
   attendance_rate: '出勤率',
-  absence_rate: '缺勤率',
+  absence_rate: '缺勤',
   expected_count: '应出勤人数',
   actual_count: '实际出勤人数',
   late_count: '迟到',
@@ -966,10 +921,10 @@ const drilldownRows = computed<AttendanceDrilldownRow[]>(() => {
   })
 })
 
-function openDrilldown(metric: AttendanceDrilldownMetric) {
+function openDrilldown(metric: AttendanceDrilldownMetric, departmentName = '') {
   drilldownMetric.value = metric
   drilldownKeyword.value = ''
-  drilldownDepartment.value = ''
+  drilldownDepartment.value = departmentName
   drilldownVisible.value = true
 }
 
@@ -1015,9 +970,6 @@ function exportDrilldown() {
 
 const rateText = computed(() => formatRate(summary.value.attendance_rate))
 const absenceRateText = computed(() => formatRate(summary.value.absence_rate))
-const maxDepartmentHours = computed(() =>
-  Math.max(1, ...departmentHours.value.map((row) => row.total_hours || 0)),
-)
 const maxDepartmentLate = computed(() =>
   Math.max(1, ...departmentLateStats.value.map((row) => row.late_count || 0)),
 )
@@ -1058,6 +1010,7 @@ function barWidth(value: number, max: number) {
 function shiftDisplay(row: AttendanceManagementRecord) {
   if (row.status === '未排班') return '未排班'
   if (row.status === '休息') return '休息'
+  if (row.status === '休息日上班') return row.shift_time || '休息日上班'
   return row.shift_time || '—'
 }
 
@@ -1075,7 +1028,7 @@ function rawResultDisplay(row: AttendanceManagementRecord) {
 }
 
 function statusTagType(status: string) {
-  if (status === '正常') return 'success'
+  if (status === '正常' || status === '休息日上班') return 'success'
   if (status === '未排班' || status === '休息' || status === '请假/免打卡' || status === '免打卡') {
     return 'info'
   }
@@ -1329,6 +1282,23 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 .rate-ok { color: #2f7d5f; font-family: "IBM Plex Mono", "Cascadia Mono", monospace; }
+.dept-absence-link {
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  color: #c0392b;
+  font: inherit;
+  font-weight: 600;
+  font-family: "IBM Plex Mono", "Cascadia Mono", monospace;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.dept-absence-link:hover,
+.dept-absence-link:focus-visible {
+  color: #922b21;
+  outline: none;
+}
 .rate-warn { color: #b8741f; font-family: "IBM Plex Mono", "Cascadia Mono", monospace; }
 .rate-danger { color: #c0392b; font-family: "IBM Plex Mono", "Cascadia Mono", monospace; font-weight: 600; }
 .detail-summary {
@@ -1355,7 +1325,7 @@ onBeforeUnmount(() => {
 }
 .chart-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 13px;
 }
 .chart-grid .section-card + .section-card { margin-top: 0; }
@@ -1380,7 +1350,6 @@ onBeforeUnmount(() => {
   background: #eef0e8;
 }
 .bar-fill { height: 100%; border-radius: 999px; }
-.bar-fill.hours { background: #4d8fb2; }
 .bar-fill.late { background: #d98b3a; }
 .bar-fill.rank { background: #4c9a7f; }
 .bar-value {

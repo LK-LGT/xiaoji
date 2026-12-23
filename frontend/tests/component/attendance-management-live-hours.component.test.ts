@@ -140,7 +140,6 @@ describe('考勤管理实时工时', () => {
     expect(detailTable().text()).toContain('2.00h')
     expect(detailTable().text()).toContain('8.00h')
     expect(detailTable().text()).toContain('0.00h')
-    expect(wrapper.text()).toContain('合计 10.0h')
     expect(wrapper.find('.rank-list').text()).toContain('2.0h')
     expect(wrapper.find('.detail-table [title^="进行中"]').exists()).toBe(true)
 
@@ -148,7 +147,6 @@ describe('考勤管理实时工时', () => {
     await nextTick()
 
     expect(detailTable().text()).toContain('2.50h')
-    expect(wrapper.text()).toContain('合计 10.5h')
     expect(wrapper.find('.rank-list').text()).toContain('2.5h')
     const yesterdayRow = wrapper
       .findAll('.detail-table .el-table__body tbody tr')

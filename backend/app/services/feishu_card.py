@@ -2130,6 +2130,47 @@ def build_attendance_hr_daily_card(
     )
 
 
+def build_attendance_rest_work_card(
+    *,
+    work_date: str,
+    conflicts: list[dict[str, Any]],
+    url: str = "",
+) -> dict[str, Any]:
+    """排班与打卡对冲提醒：排休/请假但实际有打卡，请主管/人事确认是否改排班或假期。"""
+    lines: list[str] = [
+        f"**{work_date}** 发现 **{len(conflicts)}** 条排班与打卡不一致记录：",
+        "以下员工当日排班为休息或请假，但仍有打卡记录。请确认是否需要调整排班或撤销假期。",
+        "",
+    ]
+    for item in conflicts:
+        name = item.get("employee_name") or "员工"
+        dept = item.get("department_name") or "未分配部门"
+        conflict_type = item.get("conflict_type") or "排休出勤"
+        times = item.get("times") or ""
+        line = f"- {name}（{dept}）：{conflict_type}"
+        if times:
+            line += f" · {times}"
+        lines.append(line)
+
+    elements: list[dict[str, Any]] = [_markdown("\n".join(lines))]
+    if url:
+        button = _button(
+            "查看考勤明细",
+            "attendance_rest_work_notice_view",
+            {},
+            type="primary",
+            url=url,
+            name="attendance_rest_work_notice_web",
+        )
+        button["width"] = "fill"
+        elements.append(button)
+    return build_card(
+        title=f"排班打卡对冲提醒 · {work_date}",
+        elements=elements,
+        header_template="orange",
+    )
+
+
 def build_attendance_monthly_card(
     *,
     employee_name: str,

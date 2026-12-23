@@ -764,7 +764,13 @@ def list_attendance_period_notice_logs(
 
     filters = []
     if notice_type:
-        if notice_type not in ("weekly", "monthly", "reconcile", "hr_daily"):
+        if notice_type not in (
+            "weekly",
+            "monthly",
+            "reconcile",
+            "hr_daily",
+            "rest_work",
+        ):
             raise HTTPException(status_code=400, detail=f"未知提醒类型：{notice_type}")
         filters.append(AttendancePeriodNoticeLog.notice_type == notice_type)
     if period_key:

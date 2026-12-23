@@ -513,3 +513,18 @@ def test_engine_day_status_keeps_pending_stage_label(judgment_status, expected_l
     assert status.label == expected_label
     assert status.abnormal is False
     assert status.kind == "none"
+
+
+def test_engine_day_status_shows_rest_work_label():
+    from backend.app.services.attendance_judgment import DayJudgment
+    from backend.app.services.attendance_period_notice import _engine_day_status
+
+    day = date(2026, 12, 18)
+    status = _engine_day_status(
+        day,
+        DayJudgment(work_date=day, status="休息日上班", actual=True, work_hours=8.0),
+        [],
+    )
+    assert status.label == "休息日上班"
+    assert status.abnormal is False
+    assert status.kind == "normal"

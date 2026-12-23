@@ -587,6 +587,180 @@ def test_position_exempt_covers_buyer_and_business_leads(org):
         assert emp_id not in abnormal_ids
 
 
+def test_dashboard_counts_pending_today_late_while_status_stays_pending(org):
+    """当日只打上班卡且已迟到：明细仍为待打下班卡，但迟到计数与名单要实时反映。"""
+    config.replace_rules(org, DEFAULT_PAYLOAD, operator_id="E_HR")
+    today = date.today()
+    org.add(
+        EmployeeShiftDay(employee_id="E_OPS", work_date=today, shift_id="S", is_workday=True)
+    )
+    org.add(
+        AttendanceRecord(
+            employee_id="E_OPS",
+            work_date=today,
+            shift_seq=0,
+            task_shift_type=0,
+            check_in_result="Late",
+            check_out_result="Todo",
+            check_in_time=_ts(today, 10, 45),
+            check_out_time=None,
+            anomaly_types=[],
+        )
+    )
+    org.commit()
+
+    data = attendance_management.build_management_dashboard(org, today)
+    summary = data["summary"]
+    assert summary["expected_count"] == 1
+    assert summary["actual_count"] == 1
+    assert summary["late_count"] == 1
+    assert {row["employee_id"] for row in data["drilldowns"]["late_count"]} == {"E_OPS"}
+    abnormal = {row["employee_id"]: row for row in data["abnormal_employees"]}
+    assert abnormal["E_OPS"]["status"] == "迟到"
+    assert abnormal["E_OPS"]["anomaly_types"] == ["late"]
+    record = next(r for r in data["records"] if r["employee_id"] == "E_OPS")
+    assert record["status"] == "待打下班卡"
+    assert record["anomaly_types"] == ["late"]
+
+
+def test_dashboard_counts_pending_today_explicit_lack_as_missing(org):
+    """当日下班端已被飞书标记 Lack：计入缺卡，状态仍保留待打下班卡。"""
+    config.replace_rules(org, DEFAULT_PAYLOAD, operator_id="E_HR")
+    today = date.today()
+    org.add(
+        EmployeeShiftDay(employee_id="E_CS", work_date=today, shift_id="S", is_workday=True)
+    )
+    org.add(
+        AttendanceRecord(
+            employee_id="E_CS",
+            work_date=today,
+            shift_seq=0,
+            task_shift_type=0,
+            check_in_result="Normal",
+            check_out_result="Lack",
+            check_in_time=_ts(today, 9),
+            check_out_time=None,
+            check_in_shift_time=_ts(today, 9),
+            check_out_shift_time=_ts(today, 18),
+            anomaly_types=[],
+        )
+    )
+    org.commit()
+
+    data = attendance_management.build_management_dashboard(org, today)
+    assert data["summary"]["missing_punch_count"] == 1
+    assert {row["employee_id"] for row in data["drilldowns"]["missing_punch_count"]} == {
+        "E_CS"
+    }
+    record = next(r for r in data["records"] if r["employee_id"] == "E_CS")
+    assert record["status"] == "待打下班卡"
+    assert record["anomaly_types"] == ["missing_punch"]
+
+
+def test_dashboard_absence_rate_counts_today_no_punch_without_absent(org):
+    """缺勤率/缺勤人数按应出勤且无任何打卡计算，当日待打卡不混入旷工。"""
+    config.replace_rules(org, DEFAULT_PAYLOAD, operator_id="E_HR")
+    today = date.today()
+    org.add(
+        EmployeeShiftDay(employee_id="E_OPS", work_date=today, shift_id="S", is_workday=True)
+    )
+    org.commit()
+
+    data = attendance_management.build_management_dashboard(org, today)
+    summary = data["summary"]
+    assert summary["expected_count"] == 1
+    assert summary["actual_count"] == 0
+    assert summary["absence_rate"] == pytest.approx(1.0)
+    assert summary["absent_count"] == 0
+    dept = next(
+        row for row in data["department_attendance_stats"] if row["expected_count"] == 1
+    )
+    assert dept["absent_count"] == 1
+    assert dept["absence_rate"] == pytest.approx(1.0)
+    absence_rows = {
+        row["employee_id"]: row for row in data["drilldowns"]["absence_rate"]
+    }
+    assert set(absence_rows) == {"E_OPS"}
+    assert absence_rows["E_OPS"]["anomaly_detail"] == "待打上班卡"
+    assert data["drilldowns"]["absent_count"] == []
+    assert data["abnormal_employees"] == []
+
+
+def test_dashboard_counts_engine_anomaly_types_independently(org):
+    """同一员工迟到 + 缺卡时，两个指标都要计数（不再按互斥状态只算迟到）。"""
+    config.replace_rules(org, DEFAULT_PAYLOAD, operator_id="E_HR")
+    org.add(
+        EmployeeShiftDay(employee_id="E_OPS", work_date=DAY, shift_id="S", is_workday=True)
+    )
+    org.add(
+        AttendanceRecord(
+            employee_id="E_OPS",
+            work_date=DAY,
+            shift_seq=0,
+            task_shift_type=0,
+            check_in_result="Late",
+            check_out_result="Lack",
+            check_in_time=_ts(DAY, 10, 45),
+            check_out_time=None,
+            anomaly_types=[],
+        )
+    )
+    org.commit()
+
+    data = attendance_management.build_management_dashboard(org, DAY)
+    summary = data["summary"]
+    assert summary["late_count"] == 1
+    assert summary["missing_punch_count"] == 1
+    assert {row["employee_id"] for row in data["drilldowns"]["late_count"]} == {"E_OPS"}
+    assert {row["employee_id"] for row in data["drilldowns"]["missing_punch_count"]} == {
+        "E_OPS"
+    }
+
+
+def test_dashboard_rest_day_actual_work_is_shown(org):
+    """排休但实际打卡上班：计入实际出勤并展示明细，不计休息/异常。"""
+    config.replace_rules(org, DEFAULT_PAYLOAD, operator_id="E_HR")
+    org.add(
+        EmployeeShiftDay(
+            employee_id="E_OPS", work_date=DAY, shift_id="0", is_workday=False
+        )
+    )
+    org.add(
+        AttendanceRecord(
+            employee_id="E_OPS",
+            work_date=DAY,
+            shift_seq=0,
+            task_shift_type=1,
+            check_in_result="Normal",
+            check_out_result="Normal",
+            check_in_time=_ts(DAY, 10, 0),
+            check_out_time=_ts(DAY, 18, 0),
+            anomaly_types=[],
+        )
+    )
+    org.commit()
+
+    data = attendance_management.build_management_dashboard(org, DAY)
+    summary = data["summary"]
+    assert summary["expected_count"] == 0
+    assert summary["actual_count"] == 1
+    assert summary["rest_day_count"] == 0
+    assert summary["late_count"] == 0
+    assert summary["missing_punch_count"] == 0
+    record = next(r for r in data["records"] if r["employee_id"] == "E_OPS")
+    assert record["status"] == "休息日上班"
+    assert record["work_hours"] == 8.0
+    actual_rows = {row["employee_id"]: row for row in data["drilldowns"]["actual_count"]}
+    assert set(actual_rows) == {"E_OPS"}
+    assert actual_rows["E_OPS"]["anomaly_detail"] == "休息日上班"
+    dept = next(
+        row for row in data["department_attendance_stats"] if row["department_id"] == "D_DOUDIAN"
+    )
+    assert dept["expected_count"] == 0
+    assert dept["actual_count"] == 1
+    assert dept["total_hours"] == 8.0
+
+
 def test_migration_0062_appends_buyer_and_business_lead_positions(monkeypatch):
     """0062 迁移确保主播/买手主管/商务主管都在岗位免打卡配置，幂等且保留自定义岗位。"""
     import importlib.util

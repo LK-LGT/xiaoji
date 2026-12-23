@@ -20,9 +20,11 @@ from ..core.db import get_sessionmaker
 from ..core.observability import log_exception, observed_job
 from ..domain.attendance_period_models import (
     NOTICE_HR_DAILY,
+    NOTICE_REST_WORK,
     AttendancePeriodNoticeLog,
 )
 from .attendance_hr_daily_notice import process_date
+from .attendance_rest_work_notice import process_date as process_rest_work_date
 from .feishu_client import FeishuClient
 from .weekly_report_reminder import local_now
 
@@ -73,12 +75,11 @@ def get_scheduler_status() -> dict[str, Any]:
     }
 
 
-def _already_done(db, work_date: date) -> bool:
-    """该日期所有收件人都已有终态日志才不再处理。"""
+def _type_done(db, work_date: date, notice_type: str) -> bool:
     rows = list(
         db.execute(
             select(AttendancePeriodNoticeLog).where(
-                AttendancePeriodNoticeLog.notice_type == NOTICE_HR_DAILY,
+                AttendancePeriodNoticeLog.notice_type == notice_type,
                 AttendancePeriodNoticeLog.period_key == work_date.isoformat(),
             )
         ).scalars()
@@ -90,6 +91,13 @@ def _already_done(db, work_date: date) -> bool:
         if row.status in ("pending", "failed") and (row.attempts or 0) < max_attempts:
             return False
     return True
+
+
+def _already_done(db, work_date: date) -> bool:
+    """该日期的异常日报与排班打卡对冲提醒都已有终态日志才不再处理。"""
+    return _type_done(db, work_date, NOTICE_HR_DAILY) and _type_done(
+        db, work_date, NOTICE_REST_WORK
+    )
 
 
 def due_dates(now: datetime, *, db) -> list[date]:
@@ -147,13 +155,18 @@ def run_once(
                 "dates": [day.isoformat() for day in dates],
                 "results": [],
             }
-        results = [
-            process_date(session, day, now=current, client=feishu) for day in dates
-        ]
+        results = []
+        rest_work_results = []
+        for day in dates:
+            results.append(process_date(session, day, now=current, client=feishu))
+            rest_work_results.append(
+                process_rest_work_date(session, day, now=current, client=feishu)
+            )
         return {
             "status": "ok",
             "dates": [day.isoformat() for day in dates],
             "results": results,
+            "restWorkResults": rest_work_results,
         }
     finally:
         if own_client and feishu is not None:
@@ -205,11 +218,21 @@ def _loop() -> None:
                 logger.error("考勤异常日报轮次失败: %s", result.get("error"))
                 continue
             results = result.get("results") or []
+            rest_work_results = result.get("restWorkResults") or []
             summary = {
                 "dates": len(results),
                 "sent": sum(int(item.get("sent") or 0) for item in results),
                 "failed": sum(int(item.get("failed") or 0) for item in results),
                 "skipped": sum(int(item.get("skipped") or 0) for item in results),
+                "restWorkSent": sum(
+                    int(item.get("sent") or 0) for item in rest_work_results
+                ),
+                "restWorkFailed": sum(
+                    int(item.get("failed") or 0) for item in rest_work_results
+                ),
+                "restWorkSkipped": sum(
+                    int(item.get("skipped") or 0) for item in rest_work_results
+                ),
             }
             _state.update(
                 last_finished_at=local_now(),

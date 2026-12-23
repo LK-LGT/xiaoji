@@ -39,7 +39,7 @@ test('前端 API 对接考勤管理看板接口', () => {
   assert.match(api, /export (async )?function fetchAttendanceManagementDashboard/)
 })
 
-test('看板包含顶部统计、指标卡片、三类图表、筛选与明细', () => {
+test('看板包含顶部统计、指标卡片、两类图表、筛选与明细', () => {
   assert.match(view, /应出勤人数/)
   assert.match(view, /实际出勤人数/)
   assert.match(view, /出勤率/)
@@ -47,7 +47,7 @@ test('看板包含顶部统计、指标卡片、三类图表、筛选与明细',
   assert.match(view, /早退/)
   assert.match(view, /旷工/)
   assert.match(view, /缺卡/)
-  assert.match(view, /各部门工时分布/)
+  assert.doesNotMatch(view, /各部门工时分布/)
   assert.match(view, /各部门迟到统计/)
   assert.match(view, /工时排行榜/)
   assert.match(view, /el-date-picker/)
@@ -61,6 +61,18 @@ test('看板展示各部门出勤率 / 缺勤率以及异常员工清单', () =>
   assert.match(view, /异常员工/)
   assert.match(view, /department_attendance_stats/)
   assert.match(view, /abnormal_employees/)
+})
+
+test('各部门出勤情况新增缺勤人数列，点击人数按部门下钻缺勤名单', () => {
+  const tableBlock = view.slice(
+    view.indexOf('各部门出勤情况'),
+    view.indexOf('<!-- 图表'),
+  )
+  assert.match(tableBlock, /label="缺勤人数"/)
+  assert.match(tableBlock, /row\.absent_count/)
+  assert.match(tableBlock, /openDrilldown\('absence_rate', row\.department_name\)/)
+  assert.match(view, /function openDrilldown\(metric: AttendanceDrilldownMetric, departmentName = ''\)/)
+  assert.match(view, /drilldownDepartment\.value = departmentName/)
 })
 
 test('看板提供「同步并刷新」按钮，同步当前日期后重新加载数据', () => {
@@ -126,6 +138,7 @@ test('考勤状态按排班互斥展示：9 种状态配色与班次/原始结�
   for (const status of [
     '未排班',
     '休息',
+    '休息日上班',
     '待打上班卡',
     '待打下班卡',
     '正常',
