@@ -1,9 +1,10 @@
 """🕘 飞书排班每日同步调度器（2026-11-27）。
 
 ⚠️ **默认关闭**（``FEISHU_WORKDAY_SYNC_ENABLED=false``）。
-开启后每天固定时刻同步「当月 + 下月」的排班：
+开启后每天按 ``FEISHU_WORKDAY_SYNC_TIMES``（默认 ``02:00,10:30``）
+同步「当月 + 下月」的排班：
 
-- 当月：HR 改动排班后次日生效；
+- 当月/下月：按配置时刻各同步一次，主管临时改班后白天也能及时更新；
 - 下月：提前拉取，未排满时状态 PARTIAL，不会把缺数据判定为“未排班”。
 
 ⚠️ **不自建锁表**：同步本身按 (employee_id, work_date) 幂等 upsert，
@@ -26,6 +27,7 @@ from . import feishu_workday_sync
 logger = logging.getLogger(__name__)
 
 JOB_NAME = "feishu_workday_sync"
+_DEFAULT_SYNC_SLOTS: list[tuple[int, int]] = [(2, 0), (10, 30)]
 
 _stop_event = threading.Event()
 _thread: threading.Thread | None = None
@@ -39,7 +41,7 @@ _state: dict[str, Any] = {
     "last_finished_at": None,
     "last_result": None,
     "last_error": "",
-    "last_run_date": None,
+    "last_run_slot": None,
     "run_count": 0,
     "skip_count": 0,
 }
@@ -49,11 +51,43 @@ def _set_state(**kwargs: Any) -> None:
     _state.update(kwargs)
 
 
+def sync_slots() -> list[tuple[int, int]]:
+    """解析 ``FEISHU_WORKDAY_SYNC_TIMES``；格式不合法时回退默认两个时刻。"""
+    raw = (settings.feishu_workday_sync_times or "").replace("，", ",")
+    slots: set[tuple[int, int]] = set()
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            hour_text, minute_text = part.split(":", 1)
+            hour, minute = int(hour_text), int(minute_text)
+        except ValueError:
+            continue
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            slots.add((hour, minute))
+    return sorted(slots) or list(_DEFAULT_SYNC_SLOTS)
+
+
+def _slot_key(work_date: str, slot: tuple[int, int]) -> str:
+    return f"{work_date}:{slot[0]:02d}:{slot[1]:02d}"
+
+
+def _due_slot(now: datetime) -> tuple[int, int] | None:
+    now_hm = (now.hour, now.minute)
+    due = [slot for slot in sync_slots() if now_hm >= slot]
+    return max(due) if due else None
+
+
 def get_scheduler_status() -> dict[str, Any]:
+    slots = sync_slots()
     return {
         "enabled": bool(settings.feishu_workday_sync_enabled),
         "running": bool(_thread and _thread.is_alive()),
-        "hour": int(settings.feishu_workday_sync_hour),
+        "times": [f"{hour:02d}:{minute:02d}" for hour, minute in slots],
+        # 兼容旧字段：返回第一个同步时刻的时/分。
+        "hour": slots[0][0],
+        "minute": slots[0][1],
         "started": bool(_state.get("started")),
         "lastRunAt": _state["last_run_at"].isoformat() if _state.get("last_run_at") else None,
         "lastFinishedAt": (
@@ -61,7 +95,7 @@ def get_scheduler_status() -> dict[str, Any]:
         ),
         "lastResult": _state.get("last_result"),
         "lastError": _state.get("last_error") or "",
-        "lastRunDate": _state.get("last_run_date"),
+        "lastRunSlot": _state.get("last_run_slot"),
         "runCount": int(_state.get("run_count") or 0),
         "skipCount": int(_state.get("skip_count") or 0),
     }
@@ -93,33 +127,38 @@ def run_once(today: date | None = None) -> dict[str, Any]:
     return {"today": today.isoformat(), "months": results}
 
 
-def _should_run(now: datetime) -> bool:
-    if _state.get("last_run_date") == now.date().isoformat():
+def _tick(now: datetime) -> bool:
+    """到点且该时刻今日尚未执行时同步一次；返回本轮是否执行。"""
+    slot = _due_slot(now)
+    if slot is None:
         return False
-    return now.hour >= int(settings.feishu_workday_sync_hour)
+    key = _slot_key(now.date().isoformat(), slot)
+    if _state.get("last_run_slot") == key:
+        return False
+    _set_state(last_run_at=now)
+    try:
+        result = run_once(now.date())
+        _set_state(
+            last_finished_at=datetime.now(),
+            last_result=result,
+            last_error="",
+            last_run_slot=key,
+            run_count=int(_state.get("run_count") or 0) + 1,
+        )
+    except Exception as exc:  # noqa: BLE001
+        _set_state(
+            last_finished_at=datetime.now(),
+            last_result=None,
+            last_error=str(exc),
+            last_run_slot=key,
+        )
+        log_exception(logger, "飞书排班同步调度失败", exc=exc)
+    return True
 
 
 def _loop() -> None:
     while not _stop_event.is_set():
-        now = datetime.now()
-        if _should_run(now):
-            _set_state(last_run_at=now)
-            try:
-                result = run_once(now.date())
-                _set_state(
-                    last_finished_at=datetime.now(),
-                    last_result=result,
-                    last_error="",
-                    last_run_date=now.date().isoformat(),
-                    run_count=int(_state.get("run_count") or 0) + 1,
-                )
-            except Exception as exc:  # noqa: BLE001
-                _set_state(
-                    last_finished_at=datetime.now(),
-                    last_error=str(exc),
-                    last_run_date=now.date().isoformat(),
-                )
-                log_exception(logger, "飞书排班同步调度失败", exc=exc)
+        _tick(datetime.now())
         _stop_event.wait(_TICK_SECONDS)
 
 
@@ -133,7 +172,8 @@ def start() -> None:
     _thread = threading.Thread(target=_loop, name="feishu-workday-sync", daemon=True)
     _thread.start()
     _set_state(started=True)
-    logger.info("飞书排班同步调度器已启动（每天 %s 点）", settings.feishu_workday_sync_hour)
+    slot_text = "、".join(f"{hour:02d}:{minute:02d}" for hour, minute in sync_slots())
+    logger.info("飞书排班同步调度器已启动（每天 %s）", slot_text)
 
 
 def stop() -> None:
