@@ -170,4 +170,22 @@ describe('考勤明细表头下拉筛选', () => {
 
     wrapper.unmount()
   })
+
+  test('原始结果显示中文，并可按中文结果筛选', async () => {
+    const wrapper = mount(AttendanceManagement, { attachTo: document.body })
+    await flushPromises()
+    await nextTick()
+
+    const tableText = wrapper.find('.detail-table').text()
+    expect(tableText).toContain('正常 / 待打卡')
+    expect(tableText).toContain('正常 / 正常')
+    expect(tableText).not.toContain('Normal')
+    expect(tableText).not.toContain('Todo')
+
+    await toggleFilterOption('原始结果', '正常 / 待打卡')
+    expect(detailRows(wrapper).length).toBe(1)
+    expect(wrapper.find('.detail-table').text()).toContain('刘胜')
+
+    wrapper.unmount()
+  })
 })

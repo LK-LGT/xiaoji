@@ -1022,9 +1022,25 @@ function shiftIsMuted(row: AttendanceManagementRecord) {
   )
 }
 
+const RAW_RESULT_LABELS: Record<string, string> = {
+  Normal: '正常',
+  Late: '迟到',
+  SeriousLate: '严重迟到',
+  Early: '早退',
+  Lack: '缺卡',
+  Todo: '待打卡',
+  NoNeedCheck: '免打卡',
+  Outside: '外勤',
+}
+
+function rawResultLabel(value: string | null | undefined) {
+  if (!value) return '-'
+  return RAW_RESULT_LABELS[value] ?? value
+}
+
 function rawResultDisplay(row: AttendanceManagementRecord) {
   if (row.status === '未排班' || row.status === '休息') return '—'
-  return `${row.check_in_result || '-'} / ${row.check_out_result || '-'}`
+  return `${rawResultLabel(row.check_in_result)} / ${rawResultLabel(row.check_out_result)}`
 }
 
 function statusTagType(status: string) {

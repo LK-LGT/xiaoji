@@ -159,6 +159,10 @@ test('考勤状态按排班互斥展示：9 种状态配色与班次/原始结�
   assert.match(view, /function shiftDisplay/)
   assert.match(view, /function shiftIsMuted/)
   assert.match(view, /function rawResultDisplay/)
+  assert.match(view, /const RAW_RESULT_LABELS/)
+  for (const label of ['正常', '迟到', '严重迟到', '早退', '缺卡', '待打卡', '免打卡']) {
+    assert.match(view, new RegExp(label))
+  }
   assert.match(view, /row\.status === '未排班' \|\| row\.status === '休息'\) return '—'/)
   assert.match(view, /return row\.shift_time \|\| '—'/)
 })
