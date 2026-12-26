@@ -423,9 +423,21 @@ def sync_from_settings(db: Session, *, now: datetime | None = None) -> dict[str,
         raise ValueError("未配置人事台账多维表格（HR_LEDGER_APP_TOKEN）")
     client, reader = build_reader_from_settings()
     try:
-        return sync_hr_ledger(
+        summary = sync_hr_ledger(
             db, app_token=app_token, reader=reader, now=now
         )
+        try:
+            from .hr_ledger_approval import sync_approval_ledger
+
+            summary["approval"] = sync_approval_ledger(db, client=client, now=now)
+        except Exception as exc:  # noqa: BLE001 - 穿透失败不影响主同步结果
+            db.rollback()
+            log_exception(logger, "人事台账审批实例穿透失败", exc=exc)
+            summary["approval"] = {
+                "status": "error",
+                "error": safe_exception_text(exc)[:500],
+            }
+        return summary
     finally:
         try:
             client.close()

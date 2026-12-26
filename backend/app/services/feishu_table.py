@@ -234,6 +234,184 @@ class FeishuTableReader:
                 break
         return records
 
+    def update_bitable_record(
+        self,
+        app_token: str,
+        table_id: str,
+        record_id: str,
+        fields: dict[str, Any],
+    ) -> dict[str, Any]:
+        """更新多维表格一行（只传要改的字段）。
+
+        2026-12-26 实测应用已具备多维表格写权限（此前本模块只读）。
+        """
+        if not app_token or not table_id or not record_id:
+            raise FeishuTableError("缺少 app_token / table_id / record_id")
+        try:
+            data = self.client._request(
+                "PUT",
+                f"/bitable/v1/apps/{app_token}/tables/{table_id}/records/{record_id}",
+                json={"fields": fields},
+            )
+        except FeishuError as exc:
+            raise classify_error(exc) from exc
+        return dict(data.get("record") or {})
+
+    def create_bitable_record(
+        self,
+        app_token: str,
+        table_id: str,
+        fields: dict[str, Any],
+    ) -> dict[str, Any]:
+        """在多维表格新增一行，返回创建的记录（含 record_id）。"""
+        if not app_token or not table_id:
+            raise FeishuTableError("缺少 app_token / table_id")
+        try:
+            data = self.client._request(
+                "POST",
+                f"/bitable/v1/apps/{app_token}/tables/{table_id}/records",
+                json={"fields": fields},
+            )
+        except FeishuError as exc:
+            raise classify_error(exc) from exc
+        return dict(data.get("record") or {})
+
+    # ── 多维表格结构管理 + 批量写入（2026-12-26 新增，用于新多维表格接入）──
+
+    def create_bitable_table(
+        self,
+        app_token: str,
+        name: str,
+        fields: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """新建数据表（可同时带字段定义），返回表信息（含 table_id）。"""
+        if not app_token or not name:
+            raise FeishuTableError("缺少 app_token 或表名")
+        table: dict[str, Any] = {"name": name}
+        if fields:
+            table["fields"] = fields
+        try:
+            data = self.client._request(
+                "POST",
+                f"/bitable/v1/apps/{app_token}/tables",
+                json={"table": table},
+            )
+        except FeishuError as exc:
+            raise classify_error(exc) from exc
+        table_out = dict(data.get("table") or {})
+        if not table_out.get("table_id") and data.get("table_id"):
+            table_out["table_id"] = data.get("table_id")
+        return table_out
+
+    def rename_bitable_table(
+        self, app_token: str, table_id: str, name: str
+    ) -> dict[str, Any]:
+        """重命名数据表。"""
+        try:
+            data = self.client._request(
+                "PATCH",
+                f"/bitable/v1/apps/{app_token}/tables/{table_id}",
+                json={"name": name},
+            )
+        except FeishuError as exc:
+            raise classify_error(exc) from exc
+        return dict(data.get("table") or data.get("name") or {"name": name})
+
+    def create_bitable_field(
+        self, app_token: str, table_id: str, field: dict[str, Any]
+    ) -> dict[str, Any]:
+        """给数据表新增一个字段。"""
+        try:
+            data = self.client._request(
+                "POST",
+                f"/bitable/v1/apps/{app_token}/tables/{table_id}/fields",
+                json=field,
+            )
+        except FeishuError as exc:
+            raise classify_error(exc) from exc
+        return dict(data.get("field") or {})
+
+    def update_bitable_field(
+        self,
+        app_token: str,
+        table_id: str,
+        field_id: str,
+        field: dict[str, Any],
+    ) -> dict[str, Any]:
+        """更新字段定义（如重命名默认字段）。"""
+        try:
+            data = self.client._request(
+                "PUT",
+                f"/bitable/v1/apps/{app_token}/tables/{table_id}/fields/{field_id}",
+                json=field,
+            )
+        except FeishuError as exc:
+            raise classify_error(exc) from exc
+        return dict(data.get("field") or {})
+
+    def batch_create_bitable_records(
+        self,
+        app_token: str,
+        table_id: str,
+        rows: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """批量新增记录（每批最多 500 行）。"""
+        created = 0
+        for start in range(0, len(rows), 500):
+            chunk = rows[start : start + 500]
+            try:
+                data = self.client._request(
+                    "POST",
+                    f"/bitable/v1/apps/{app_token}/tables/{table_id}/records/batch_create",
+                    json={"records": [{"fields": f} for f in chunk]},
+                )
+            except FeishuError as exc:
+                raise classify_error(exc) from exc
+            created += len(data.get("records") or [])
+        return {"created": created}
+
+    def batch_update_bitable_records(
+        self,
+        app_token: str,
+        table_id: str,
+        rows: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """批量更新记录（每批最多 500 行；rows 元素 = {record_id, fields}）。"""
+        updated = 0
+        for start in range(0, len(rows), 500):
+            chunk = rows[start : start + 500]
+            try:
+                data = self.client._request(
+                    "POST",
+                    f"/bitable/v1/apps/{app_token}/tables/{table_id}/records/batch_update",
+                    json={"records": chunk},
+                )
+            except FeishuError as exc:
+                raise classify_error(exc) from exc
+            updated += len(data.get("records") or [])
+        return {"updated": updated}
+
+    def batch_delete_bitable_records(
+        self,
+        app_token: str,
+        table_id: str,
+        record_ids: list[str],
+    ) -> dict[str, Any]:
+        """批量删除记录（每批最多 500 行）。"""
+        deleted = 0
+        for start in range(0, len(record_ids), 500):
+            chunk = record_ids[start : start + 500]
+            try:
+                data = self.client._request(
+                    "POST",
+                    f"/bitable/v1/apps/{app_token}/tables/{table_id}/records/batch_delete",
+                    json={"records": chunk},
+                )
+            except FeishuError as exc:
+                raise classify_error(exc) from exc
+            deleted += len(data.get("records") or [])
+        return {"deleted": deleted}
+
     # ─────────────────────────────────────────────────────────────
     # 统一入口
     # ─────────────────────────────────────────────────────────────

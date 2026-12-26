@@ -1564,8 +1564,9 @@ def build_weekly_report_text_form_card(
                 "default_value": str(field.get("default") or ""),
                 "required": required,
                 # ⚠️ 飞书 ``input_type=text`` 也支持 max_length，
-                #    但只有一个上限值 —— 文字类给足，选项/数字给短
-                "max_length": 2000 if field_type == "text" else 64,
+                #    但只有一个上限值 —— 文字类给足，选项/数字给短。
+                #    飞书表单控件 max_length 上限为 1000（超过报 11310）。
+                "max_length": 1000 if field_type == "text" else 64,
             }
         )
     if not form_elements:
@@ -1935,6 +1936,41 @@ def build_attendance_anomaly_notice_card(
     )
 
 
+def build_attendance_early_warning_card(
+    *,
+    month_label: str,
+    total_minutes: int,
+    threshold_minutes: int = 25,
+    counted_minutes: int = 30,
+    url: str = "",
+) -> dict[str, Any]:
+    """仓储弹性班员工月度工时预警卡（累计早退超过预警线时私聊提醒本人）。"""
+    lines = [
+        f"你本月（{month_label}）累计早退（工时不足）**{total_minutes} 分钟**，"
+        f"已超过 {threshold_minutes} 分钟预警线。",
+        "",
+        f"当月累计满 {counted_minutes} 分钟将计入早退统计，并按实际早退工时核减相应考勤工时。"
+        "请注意上下班打卡时间，保证在岗工时。",
+    ]
+    elements: list[dict[str, Any]] = [_markdown("\n".join(lines))]
+    if url:
+        button = _button(
+            "查看我的考勤",
+            "attendance_early_warning_view",
+            {},
+            type="default",
+            url=url,
+            name="attendance_early_warning_web",
+        )
+        button["width"] = "fill"
+        elements.append(button)
+    return build_card(
+        title=f"考勤工时提醒 · {month_label}",
+        elements=elements,
+        header_template="orange",
+    )
+
+
 # ---------------------------------------------------------------------------
 # 考勤周期提醒（周 / 月 / 核对，2026-12-14）
 # ---------------------------------------------------------------------------
@@ -2077,10 +2113,14 @@ def build_attendance_hr_daily_card(
     anomalies: list[dict[str, Any]],
     summary: dict[str, Any] | None = None,
     url: str = "",
+    correction_note: str = "",
 ) -> dict[str, Any]:
     """人事部每日考勤异常清单（全部人员当日异常）。"""
     summary = summary or {}
     lines: list[str] = []
+    if correction_note:
+        lines.append(correction_note)
+        lines.append("")
     if anomalies:
         lines.append(f"**{work_date}** 考勤异常共 **{len(anomalies)}** 人：")
         counts = []
@@ -2123,8 +2163,11 @@ def build_attendance_hr_daily_card(
         )
         button["width"] = "fill"
         elements.append(button)
+    title = f"考勤异常日报 · {work_date}"
+    if correction_note:
+        title = f"【更正】{title}"
     return build_card(
-        title=f"考勤异常日报 · {work_date}",
+        title=title,
         elements=elements,
         header_template="orange",
     )

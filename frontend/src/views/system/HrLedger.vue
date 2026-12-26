@@ -65,12 +65,19 @@
         </el-select>
       </label>
       <span v-if="activeMeta" class="muted-text ledger-meta">
-        {{ activeMeta.name }} · 共 {{ detail.total }} 条 · 最近同步：{{ formatTime(activeMeta.lastSyncedAt) || '尚未同步' }}
+        {{ activeMeta.name }} · 共 {{ detail.total }} 条 · 点击任意一行可查看完整信息 · 最近同步：{{ formatTime(activeMeta.lastSyncedAt) || '尚未同步' }}
       </span>
     </div>
 
     <div class="table-card ledger-table-wrap">
-      <el-table :data="detail.records" :empty-text="emptyText" stripe border>
+      <el-table
+        :data="detail.records"
+        :empty-text="emptyText"
+        stripe
+        border
+        class="ledger-clickable-table"
+        @row-click="handleRowClick"
+      >
         <el-table-column type="index" label="#" width="60" fixed="left" />
         <el-table-column
           v-for="col in columns"
@@ -93,6 +100,18 @@
         @current-change="loadDetail"
       />
     </div>
+
+    <el-drawer v-model="recordDrawerVisible" :title="recordTitle(activeRecord)" size="520px">
+      <el-descriptions v-if="activeRecord" :column="1" border size="small">
+        <el-descriptions-item
+          v-for="(value, key) in activeRecord.fields"
+          :key="key"
+          :label="String(key)"
+        >
+          <span class="pre-wrap">{{ value || '-' }}</span>
+        </el-descriptions-item>
+      </el-descriptions>
+    </el-drawer>
   </section>
 </template>
 
@@ -103,11 +122,14 @@ import {
   getHrLedgerTable,
   getHrLedgerTables,
   syncHrLedger,
+  type HrLedgerRecordItem,
   type HrLedgerTableDetail,
   type HrLedgerTableMeta,
   type HrLedgerSyncSummary,
 } from '@/api/hrLedger'
 
+const recordDrawerVisible = ref(false)
+const activeRecord = ref<HrLedgerRecordItem | null>(null)
 const loading = ref(false)
 const syncing = ref(false)
 const tables = ref<HrLedgerTableMeta[]>([])
@@ -149,6 +171,17 @@ const emptyText = computed(() => {
 
 function colWidth(col: string) {
   return col === '序号' || col === '年龄' ? 80 : 150
+}
+
+function recordTitle(row: HrLedgerRecordItem | null) {
+  const fields = row?.fields || {}
+  const name = fields['人员'] || fields['姓名'] || fields['申请人'] || fields['申请编号'] || ''
+  return name ? `${name} · 完整信息` : '记录详情'
+}
+
+function handleRowClick(row: HrLedgerRecordItem) {
+  activeRecord.value = row
+  recordDrawerVisible.value = true
 }
 
 function formatTime(value: string | null | undefined) {
@@ -265,6 +298,13 @@ onMounted(refreshAll)
 }
 .ledger-table-wrap {
   overflow-x: auto;
+}
+.ledger-clickable-table :deep(.el-table__row) {
+  cursor: pointer;
+}
+.pre-wrap {
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .ledger-status-filter {
   display: inline-flex;

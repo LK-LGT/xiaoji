@@ -30,7 +30,7 @@ from ..domain.workday_models import (
     WorkdayRule,
 )
 from . import attendance_judgment as judgment
-from .attendance_judgment import EffectiveRule, LateBuffer
+from .attendance_judgment import EarlyBuffer, EffectiveRule, LateBuffer
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +123,17 @@ def _parse_late_buffer(raw: Any) -> LateBuffer | None:
     return LateBuffer(max_count=max_count, max_minutes=max_minutes, trigger=trigger)
 
 
+def _parse_early_buffer(raw: Any) -> EarlyBuffer | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise RuleConfigError("early_buffer 必须是对象")
+    threshold = raw.get("threshold_minutes", 30)
+    if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold <= 0:
+        raise RuleConfigError("early_buffer.threshold_minutes 必须是正整数")
+    return EarlyBuffer(threshold_minutes=threshold)
+
+
 def validate_config(rule_type: str, config: Any) -> dict[str, Any]:
     """校验规则配置；合法返回归一化后的 dict，非法抛 RuleConfigError。"""
     if rule_type not in judgment.RULE_TYPES:
@@ -132,6 +143,47 @@ def validate_config(rule_type: str, config: Any) -> dict[str, Any]:
     if not isinstance(config, dict):
         raise RuleConfigError("规则配置必须是对象")
     cleaned: dict[str, Any] = {}
+
+    if rule_type == judgment.RULE_SHIFT_FLEX:
+        buffer = _parse_early_buffer(config.get("early_buffer"))
+        if buffer is None:
+            raise RuleConfigError("排班弹性规则必须配置 early_buffer")
+        cleaned["early_buffer"] = {"threshold_minutes": buffer.threshold_minutes}
+        if config.get("late_buffer") is not None:
+            late_buffer = _parse_late_buffer(config["late_buffer"])
+            cleaned["late_buffer"] = {
+                "max_count": late_buffer.max_count,
+                "max_minutes": late_buffer.max_minutes,
+            }
+        position_shifts = config.get("position_shifts")
+        if position_shifts is not None:
+            if not isinstance(position_shifts, dict):
+                raise RuleConfigError("position_shifts 必须是 岗位→{start,end} 对象")
+            cleaned_shifts: dict[str, dict[str, str]] = {}
+            for raw_position, raw_shift in position_shifts.items():
+                position_name = str(raw_position or "").strip()
+                if not position_name:
+                    raise RuleConfigError("position_shifts 中存在空岗位名称")
+                if not isinstance(raw_shift, dict):
+                    raise RuleConfigError(f"岗位「{position_name}」的基准时间格式不正确")
+                start_raw = raw_shift.get("start")
+                end_raw = raw_shift.get("end")
+                if not start_raw or not end_raw:
+                    raise RuleConfigError(f"岗位「{position_name}」必须配置 start/end")
+                try:
+                    start_minute = judgment.parse_hhmm(str(start_raw))
+                    end_minute = judgment.parse_hhmm(str(end_raw))
+                except ValueError as exc:
+                    raise RuleConfigError(str(exc)) from exc
+                if start_minute >= end_minute:
+                    raise RuleConfigError(f"岗位「{position_name}」start 必须早于 end")
+                cleaned_shifts[position_name] = {
+                    "start": str(start_raw),
+                    "end": str(end_raw),
+                }
+            if cleaned_shifts:
+                cleaned["position_shifts"] = cleaned_shifts
+        return cleaned
 
     if rule_type == judgment.RULE_EXEMPT:
         cleaned_exempt: dict[str, Any] = {}
@@ -222,7 +274,7 @@ def validate_config(rule_type: str, config: Any) -> dict[str, Any]:
 
 
 def _effective_rule_from_binding(
-    binding: RuleBinding, *, is_leader: bool
+    binding: RuleBinding, *, is_leader: bool, position: str = ""
 ) -> EffectiveRule:
     rule_type = binding.rule_type
     config = binding.config or {}
@@ -231,6 +283,23 @@ def _effective_rule_from_binding(
             rule_key=binding.rule_key,
             rule_type=judgment.RULE_EXEMPT,
             leader_exempt=True,
+        )
+    if rule_type == judgment.RULE_SHIFT_FLEX:
+        position_start: int | None = None
+        position_end: int | None = None
+        position_shifts = config.get("position_shifts") or {}
+        if position and isinstance(position_shifts, dict):
+            pos_cfg = position_shifts.get(position)
+            if isinstance(pos_cfg, dict) and pos_cfg.get("start") and pos_cfg.get("end"):
+                position_start = judgment.parse_hhmm(str(pos_cfg["start"]))
+                position_end = judgment.parse_hhmm(str(pos_cfg["end"]))
+        return EffectiveRule(
+            rule_key=binding.rule_key,
+            rule_type=judgment.RULE_SHIFT_FLEX,
+            early_buffer=_parse_early_buffer(config.get("early_buffer")),
+            late_buffer=_parse_late_buffer(config.get("late_buffer")),
+            position_start_minute=position_start,
+            position_end_minute=position_end,
         )
     if is_leader and rule_type == judgment.RULE_FLEX_TIME:
         return EffectiveRule(
@@ -295,7 +364,7 @@ def resolve_employee_rule(
         return EffectiveRule(rule_type=judgment.RULE_LEGACY)
     chain = book.path_to_root(department_id)
     is_leader = any(dept.leader_id == employee.id for dept in chain)
-    return _effective_rule_from_binding(binding, is_leader=is_leader)
+    return _effective_rule_from_binding(binding, is_leader=is_leader, position=position)
 
 
 def load_rule_book(db: Session) -> RuleBook:

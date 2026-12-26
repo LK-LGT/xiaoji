@@ -82,3 +82,31 @@ class AttendanceAnomalyNoticeLog(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=_now, onupdate=_now, nullable=False
     )
+
+
+class AttendanceEarlyWarningLog(Base):
+    """仓储弹性班工时预警日志；``(employee_id, month_key)`` 唯一，每人每月只提醒一次。"""
+
+    __tablename__ = "attendance_early_warning_log"
+    __table_args__ = (
+        UniqueConstraint("employee_id", "month_key", name="uq_attendance_early_warning"),
+        Index("ix_attendance_early_warning_month", "month_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("employee.id"), nullable=False
+    )
+    #: 业务月份 YYYY-MM
+    month_key: Mapped[str] = mapped_column(String(7), nullable=False)
+    #: 触发时当月累计早退（工时不足）分钟数
+    total_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    #: pending / sending / sent / failed / skipped_no_open_id
+    status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_now, onupdate=_now, nullable=False
+    )

@@ -570,6 +570,15 @@ def process_date(
         candidates=candidates,
         web_base_url=_notice_web_base_url(),
     )
+    try:
+        from .attendance_early_warning import process_early_warnings
+
+        process_early_warnings(db, work_date, now=now, client=client)
+    except Exception:  # noqa: BLE001 - 工时预警失败不影响异常提醒主流程
+        db.rollback()
+        logger.exception(
+            "考勤工时预警处理失败 work_date=%s", work_date
+        )
     _summarize_run(
         db,
         run,

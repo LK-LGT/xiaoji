@@ -557,6 +557,20 @@
               <label>迟到宽限至 <el-input v-model="rule.config.late_grace_until" style="width: 90px" placeholder="10:30" /></label>
               <label>在岗分钟 <el-input v-model.number="rule.config.required_minutes" type="number" style="width: 90px" /></label>
             </template>
+            <template v-if="rule.rule_type === 'shift_flex'">
+              <label>早退月累计阈值(分钟)
+                <el-input v-model.number="rule.config.early_buffer!.threshold_minutes" type="number" style="width: 80px" />
+              </label>
+              <label>岗位基准（每行 岗位=HH:MM-HH:MM，如 仓储主管=09:00-18:00）
+                <el-input
+                  v-model="rule.position_shifts_text"
+                  type="textarea"
+                  :rows="2"
+                  placeholder="仓储主管=09:00-18:00"
+                  style="width: 260px"
+                />
+              </label>
+            </template>
             <label v-if="rule.rule_type !== 'hours_only' && rule.rule_type !== 'exempt'">
               <el-checkbox v-model="rule.use_late_buffer">迟到月度缓冲</el-checkbox>
             </label>
@@ -1061,11 +1075,13 @@ const RULE_TYPE_OPTIONS: { value: AttendanceRuleType; label: string }[] = [
   { value: 'monthly_buffer', label: '月度迟到缓冲' },
   { value: 'hours_only', label: '仅统计工时' },
   { value: 'exempt', label: '免打卡' },
+  { value: 'shift_flex', label: '排班弹性（早来早走+早退月累计）' },
 ]
 
 interface RuleDraft extends AttendanceDepartmentRuleItem {
   use_late_buffer: boolean
   use_leader_buffer: boolean
+  position_shifts_text: string
 }
 
 const rulesVisible = ref(false)
@@ -1075,16 +1091,43 @@ const rulesError = ref('')
 const ruleDraft = ref<RuleDraft[]>([])
 const ruleDepartments = ref<AttendanceRuleDepartmentOption[]>([])
 
+function formatPositionShifts(shifts?: Record<string, { start: string; end: string }>) {
+  return Object.entries(shifts || {})
+    .map(([position, range]) => `${position}=${range.start}-${range.end}`)
+    .join('\n')
+}
+
+function parsePositionShifts(text: string): Record<string, { start: string; end: string }> {
+  const result: Record<string, { start: string; end: string }> = {}
+  for (const rawLine of (text || '').split('\n')) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const match = /^(.+?)\s*[=＝]\s*(\d{2}:\d{2})\s*[-–~]\s*(\d{2}:\d{2})$/.exec(line)
+    if (!match) {
+      throw new Error(`岗位基准格式应为 岗位=HH:MM-HH:MM：${line}`)
+    }
+    result[match[1].trim()] = { start: match[2], end: match[3] }
+  }
+  return result
+}
+
 function toRuleDraft(rule: AttendanceDepartmentRuleItem): RuleDraft {
   const config = { ...(rule.config || {}) }
   const lateBuffer = config.late_buffer ?? { max_count: 5, max_minutes: 30 }
   const leaderBuffer = config.leader_late_buffer ?? { max_count: 5, max_minutes: 30 }
+  const earlyBuffer = config.early_buffer ?? { threshold_minutes: 30 }
   return {
     ...rule,
-    config: { ...config, late_buffer: { ...lateBuffer }, leader_late_buffer: { ...leaderBuffer } },
+    config: {
+      ...config,
+      late_buffer: { ...lateBuffer },
+      leader_late_buffer: { ...leaderBuffer },
+      early_buffer: { ...earlyBuffer },
+    },
     departments: (rule.departments || []).map((d) => ({ ...d })),
     use_late_buffer: Boolean(config.late_buffer),
     use_leader_buffer: Boolean(config.leader_late_buffer),
+    position_shifts_text: formatPositionShifts(config.position_shifts),
   }
 }
 
@@ -1110,6 +1153,15 @@ function toRulePayload(rule: RuleDraft): AttendanceDepartmentRuleItem {
   }
   if (rule.use_leader_buffer && rule.rule_type === 'flex_time') {
     config.leader_late_buffer = rule.config.leader_late_buffer
+  }
+  if (rule.rule_type === 'shift_flex') {
+    config.early_buffer = {
+      threshold_minutes: Number(rule.config.early_buffer?.threshold_minutes ?? 30),
+    }
+    const positionShifts = parsePositionShifts(rule.position_shifts_text)
+    if (Object.keys(positionShifts).length > 0) {
+      config.position_shifts = positionShifts
+    }
   }
   if (rule.rule_type === 'exempt') {
     config.positions = (rule.config.positions || [])

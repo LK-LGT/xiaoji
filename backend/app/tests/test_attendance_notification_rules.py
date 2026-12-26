@@ -315,3 +315,38 @@ def test_weekly_notice_includes_leave_direct_link_and_skips_disputed(db):
     assert "事假" not in text  # 已申诉的异常日期不再提醒
     assert "补卡" in text and "异常申诉" in text
     assert "/employee/dashboard?section=attendance&start=2026-11-16&end=2026-11-22" in text
+
+
+def test_hr_daily_card_correction_note_marks_title_and_body():
+    from app.services.feishu_card import build_attendance_hr_daily_card
+
+    card = build_attendance_hr_daily_card(
+        work_date="2026-12-23",
+        anomalies=[],
+        summary={},
+        url="",
+        correction_note="【更正】之前推送按旧规则统计偏高，现按最新规则重算。",
+    )
+    text = str(card)
+    assert "【更正】考勤异常日报 · 2026-12-23" in text
+    assert "按最新规则重算" in text
+    plain = build_attendance_hr_daily_card(
+        work_date="2026-12-23", anomalies=[], summary={}, url=""
+    )
+    assert "【更正】" not in str(plain)
+
+
+def test_collect_anomalies_detail_drops_status_duplicate_and_waived_note():
+    from app.services.attendance_hr_daily_notice import _detail_without_status
+
+    # 状态=迟到、详情只重复迟到 → 卡片不再出现「迟到 · 迟到」
+    assert _detail_without_status("迟到", "迟到") == ""
+    # 同时有迟到+早退时，详情仅保留非主状态的项
+    assert _detail_without_status("迟到、早退", "迟到") == "早退"
+    # 已豁免的早退说明不再写入异常说明（由 _drilldown_row 不再拼接 buffer_note 保证）
+    import inspect
+
+    from app.services import attendance_management as mgmt
+
+    src = inspect.getsource(mgmt._drilldown_row)
+    assert "engine_day.buffer_note" not in src.split("def _drilldown_row")[1][:1200]

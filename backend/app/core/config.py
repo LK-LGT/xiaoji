@@ -613,6 +613,19 @@ class Settings(BaseSettings):
     #: 飞书多维表格 app_token（base 链接里的 /base/{app_token}）
     hr_ledger_app_token: str = ""
     hr_ledger_sync_interval_minutes: int = 30
+    #: 已通过的转正/离职申请自动回写飞书花名册（2026-12-26）；默认关闭
+    hr_ledger_apply_enabled: bool = False
+    #: 转正/离职审批实例实时穿透刷新间隔（秒，2026-12-26）
+    hr_ledger_approval_interval_seconds: int = 60
+
+    # ─────────────────────────────────────────────────────────────
+    # ★ 业务数据多维表格（周报汇报 / 月度考勤核对 / 考勤异议，2026-12-26）
+    # 系统 → 飞书多维表格单向同步，供 HR 在飞书里查看与筛选。
+    # ─────────────────────────────────────────────────────────────
+    work_bitable_sync_enabled: bool = True
+    #: 新多维表格 app_token（base 链接里的 /base/{app_token}）
+    work_bitable_app_token: str = "OqpBboFoEalFlHsQvNucqHfhnVf"
+    work_bitable_sync_interval_seconds: int = 600
 
     @model_validator(mode="after")
     def _validate_auth_secret(self):

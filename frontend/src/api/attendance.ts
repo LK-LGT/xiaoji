@@ -779,6 +779,7 @@ export type AttendanceRuleType =
   | 'monthly_buffer'
   | 'hours_only'
   | 'exempt'
+  | 'shift_flex'
 
 export interface AttendanceLateBuffer {
   max_count: number
@@ -803,6 +804,8 @@ export interface AttendanceDepartmentRuleItem {
     required_minutes?: number
     late_buffer?: AttendanceLateBuffer
     leader_late_buffer?: AttendanceLateBuffer
+    early_buffer?: { threshold_minutes: number }
+    position_shifts?: Record<string, { start: string; end: string }>
     positions?: string[]
     [key: string]: unknown
   }

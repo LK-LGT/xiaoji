@@ -396,8 +396,9 @@ def _drilldown_row(
                 "outside": "外勤",
             }
             labels = [label_map.get(t, t) for t in effective_types]
-        if engine_day is not None and engine_day.buffer_note:
-            labels.append(engine_day.buffer_note)
+        # 缓冲期备注（如「早退 X 分钟，当月累计不足 30 分钟不计」）只作为
+        # abnormal_employees[].buffer_note 返回，不混入异常说明/推送文案，
+        # 避免把已豁免的早退当成异常展示。
         if not labels:
             labels = [status]
     elif status in (STATUS_PENDING_IN, STATUS_PENDING_OUT):

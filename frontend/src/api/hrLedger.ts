@@ -24,6 +24,7 @@ export interface HrLedgerTableDetail {
   pageNo: number
   pageSize: number
   statusOptions: string[]
+  statusCounts?: Record<string, number>
   lastSyncedAt: string | null
   lastError: string
 }
@@ -53,6 +54,58 @@ export const getHrLedgerTable = (tableId: string, params: Record<string, unknown
 
 export const syncHrLedger = () =>
   http.post<unknown, HrLedgerSyncSummary>('/hr-ledger/sync', undefined, { timeout: 120000 })
+
+export interface HrLedgerApprovalTask {
+  nodeName: string
+  approver: string
+  approverOpenId?: string
+  taskId?: string
+  status: string
+  statusLabel: string
+  startTime: string
+  endTime: string
+  canDecide?: boolean
+}
+
+export interface HrLedgerApprovalFormItem {
+  name: string
+  value: string
+}
+
+export interface HrLedgerApprovalDetail {
+  instanceCode: string
+  approvalCode: string
+  approvalName: string
+  serialNumber: string
+  status: string
+  statusLabel: string
+  applicant: string
+  department: string
+  startTime: string
+  endTime: string
+  form: HrLedgerApprovalFormItem[]
+  tasks: HrLedgerApprovalTask[]
+}
+
+export const getHrLedgerApprovalDetail = (params: {
+  tableId: string
+  serial?: string
+  instanceCode?: string
+}) =>
+  http.get<unknown, HrLedgerApprovalDetail>('/hr-ledger/approvals/detail', { params })
+
+export interface ApprovalDecisionPayload {
+  tableId: string
+  action: 'approve' | 'reject'
+  instanceCode?: string
+  serial?: string
+  comment?: string
+}
+
+export const decideHrLedgerApproval = (payload: ApprovalDecisionPayload) =>
+  http.post<unknown, HrLedgerApprovalDetail>('/hr-ledger/approvals/decision', payload, {
+    timeout: 120000,
+  })
 
 export interface HrAnalyticsBucket {
   label: string

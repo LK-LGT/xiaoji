@@ -10,7 +10,9 @@
 - ``fixed_time``：固定班（买手 11:00–20:00、短视频 10:30–19:30 等）；
 - ``monthly_buffer``：按飞书排班班次 + 月度迟到缓冲（客服部、版房）；
 - ``hours_only``：只看打卡有无与工时，不判迟到早退（直播部）；
-- ``exempt``：免打卡主管（买手部、商务部主管）。
+- ``exempt``：免打卡主管（买手部、商务部主管）；
+- ``shift_flex``：排班弹性（仓储部）——按个人排班班次时长判早退（早来可早走），
+  早退按当月累计缓冲（如当月累计 < 30 分钟不计）。
 
 时间粒度：所有时间字段为 epoch 秒，统一换算为 ``epoch 分钟 = ts // 60``
 比较（不依赖时区、天然支持跨午夜班次）；规则里的 ``HH:MM`` 按 UTC+8
@@ -48,8 +50,18 @@ RULE_FIXED_TIME = "fixed_time"
 RULE_MONTHLY_BUFFER = "monthly_buffer"
 RULE_HOURS_ONLY = "hours_only"
 RULE_EXEMPT = "exempt"
+# 排班弹性（仓储部，2026-12-24）：按个人排班班次时长判早退（早来可早走），
+# 早退按当月累计缓冲（如当月累计 < 30 分钟不计）。
+RULE_SHIFT_FLEX = "shift_flex"
 
-RULE_TYPES = (RULE_FLEX_TIME, RULE_FIXED_TIME, RULE_MONTHLY_BUFFER, RULE_HOURS_ONLY, RULE_EXEMPT)
+RULE_TYPES = (
+    RULE_FLEX_TIME,
+    RULE_FIXED_TIME,
+    RULE_MONTHLY_BUFFER,
+    RULE_HOURS_ONLY,
+    RULE_EXEMPT,
+    RULE_SHIFT_FLEX,
+)
 
 ANOMALY_LATE = "late"
 ANOMALY_EARLY = "early_leave"
@@ -73,6 +85,14 @@ class LateBuffer:
 
 
 @dataclass(frozen=True)
+class EarlyBuffer:
+    """月度早退累计：当月累计早退分钟 < threshold_minutes 时整月不计早退；
+    达到或超过阈值时按实际早退分钟计入（核减相应工时）。"""
+
+    threshold_minutes: int = 30
+
+
+@dataclass(frozen=True)
 class EffectiveRule:
     """员工生效规则（由 attendance_rule_config.resolve_employee_rule 产出）。"""
 
@@ -84,6 +104,10 @@ class EffectiveRule:
     required_minutes: int | None = None
     late_buffer: LateBuffer | None = None
     leader_exempt: bool = False
+    early_buffer: EarlyBuffer | None = None
+    # shift_flex 岗位基准时间（如仓储主管 09:00–18:00），覆盖个人排班班次
+    position_start_minute: int | None = None
+    position_end_minute: int | None = None
 
     @property
     def is_legacy(self) -> bool:
@@ -101,6 +125,7 @@ class DayJudgment:
     late_minutes: int = 0
     early_minutes: int = 0
     late_waived_minutes: int = 0
+    early_waived_minutes: int = 0
     buffer_note: str = ""
     work_hours: float = 0.0
     expected: bool = False
@@ -427,53 +452,125 @@ def _judge_one(
             None,
         )
         base_min = day_base_minute(day)
+        # 飞书「自由班/全天占位」班次的上下班时间为 00:00–23:59，不是真实排班时间段，
+        # 不能当作班次时长/基准时间使用（否则弹性班会算出十几小时的假早退）。
+        if (
+            shift_in_ts is not None
+            and shift_out_ts is not None
+            and shift_in_ts // 60 == base_min
+            and shift_out_ts // 60 >= base_min + 1439
+        ):
+            shift_in_ts = None
+            shift_out_ts = None
         cutoff_min: int | None = None
         required_out_min: int | None = None
 
-        if rule.rule_type == RULE_MONTHLY_BUFFER:
-            if shift_in_ts is not None:
-                cutoff_min = shift_in_ts // 60
-            if shift_out_ts is not None:
-                required_out_min = shift_out_ts // 60
-        elif rule.rule_type == RULE_FIXED_TIME:
-            start_min = rule.start_minute if rule.start_minute is not None else 0
-            end_min = rule.end_minute if rule.end_minute is not None else 0
-            # 固定班默认用部门规则时间；个人当天排班（飞书班次时间）不同时以排班为准，
-            # 例如买手部固定 11:00-20:00，个别买手排班 10:00-19:00。
-            cutoff_min = shift_in_ts // 60 if shift_in_ts is not None else base_min + start_min
-            required_out_min = shift_out_ts // 60 if shift_out_ts is not None else base_min + end_min
-        elif rule.rule_type == RULE_FLEX_TIME:
-            start_min = rule.start_minute if rule.start_minute is not None else 0
-            end_min = rule.end_minute if rule.end_minute is not None else 0
-            if rule.late_grace_until_minute is not None:
-                grace_min = base_min + rule.late_grace_until_minute
-                cutoff_min = max(grace_min, shift_in_ts // 60) if shift_in_ts is not None else grace_min
+        if rule.rule_type == RULE_SHIFT_FLEX:
+            # 排班弹性：基准取个人当天排班班次（岗位基准如仓储主管 09:00–18:00 优先），
+            # 迟到按晚于基准上班时间；早退按「实际在岗工时 < 班次时长」折算分钟（早来可早走）。
+            # 飞书结果 Lack 的端点视为缺卡：即使飞书附带了时间戳（如只打了一次卡被记作
+            # 上班 20:42、下班 20:42），也不能拿它算迟到/工时不足，只记缺卡。
+            flex_in_lack = _result(first_row, "check_in_result") == _LACK
+            flex_out_lack = _result(last_row, "check_out_result") == _LACK
+            if flex_in_lack or flex_out_lack:
+                anomalies.add(ANOMALY_MISSING)
+            flex_in_ts = None if flex_in_lack else check_in_ts
+            flex_out_ts = None if flex_out_lack else check_out_ts
+            baseline_in_min: int | None = None
+            baseline_out_min: int | None = None
+            if rule.position_start_minute is not None and rule.position_end_minute is not None:
+                baseline_in_min = base_min + rule.position_start_minute
+                baseline_out_min = base_min + rule.position_end_minute
             else:
-                cutoff_min = base_min + start_min
-            if check_in_ts is not None and rule.required_minutes:
-                required_out_min = max(
-                    base_min + end_min,
-                    check_in_ts // 60 + int(rule.required_minutes),
-                )
-            else:
-                required_out_min = base_min + end_min
-
-        if check_in_ts is not None and cutoff_min is not None:
-            if check_in_ts // 60 > cutoff_min:
+                if shift_in_ts is not None:
+                    baseline_in_min = shift_in_ts // 60
+                if shift_out_ts is not None:
+                    baseline_out_min = shift_out_ts // 60
+            if flex_in_ts is not None and baseline_in_min is not None:
+                if flex_in_ts // 60 > baseline_in_min:
+                    anomalies.add(ANOMALY_LATE)
+                    late_minutes = flex_in_ts // 60 - baseline_in_min
+            if flex_out_ts is not None and baseline_out_min is not None:
+                if flex_in_ts is not None and baseline_in_min is not None:
+                    short_minutes = (
+                        baseline_out_min
+                        - baseline_in_min
+                        - (flex_out_ts // 60 - flex_in_ts // 60)
+                    )
+                else:
+                    # 缺上班卡时退化为按基准下班时间比较
+                    short_minutes = baseline_out_min - flex_out_ts // 60
+                if short_minutes > 0:
+                    anomalies.add(ANOMALY_EARLY)
+                    early_minutes = short_minutes
+            if baseline_in_min is None and ANOMALY_LATE in raw_types:
                 anomalies.add(ANOMALY_LATE)
-                late_minutes = check_in_ts // 60 - cutoff_min
-        if check_out_ts is not None and required_out_min is not None:
-            if check_out_ts // 60 < required_out_min:
+                late_minutes = 0
+            if baseline_out_min is None and ANOMALY_EARLY in raw_types:
                 anomalies.add(ANOMALY_EARLY)
-                early_minutes = required_out_min - check_out_ts // 60
+                early_minutes = 0
+        else:
+            if rule.rule_type == RULE_MONTHLY_BUFFER:
+                if shift_in_ts is not None:
+                    cutoff_min = shift_in_ts // 60
+                if shift_out_ts is not None:
+                    required_out_min = shift_out_ts // 60
+            elif rule.rule_type == RULE_FIXED_TIME:
+                start_min = rule.start_minute if rule.start_minute is not None else 0
+                end_min = rule.end_minute if rule.end_minute is not None else 0
+                # 固定班默认用部门规则时间；个人当天排班（飞书班次时间）不同时以排班为准，
+                # 例如买手部固定 11:00-20:00，个别买手排班 10:00-19:00。
+                cutoff_min = shift_in_ts // 60 if shift_in_ts is not None else base_min + start_min
+                required_out_min = shift_out_ts // 60 if shift_out_ts is not None else base_min + end_min
+            elif rule.rule_type == RULE_FLEX_TIME:
+                start_min = rule.start_minute if rule.start_minute is not None else 0
+                end_min = rule.end_minute if rule.end_minute is not None else 0
+                shift_in_min = shift_in_ts // 60 if shift_in_ts is not None else None
+                shift_out_min = shift_out_ts // 60 if shift_out_ts is not None else None
+                if rule.late_grace_until_minute is not None:
+                    grace_min = base_min + rule.late_grace_until_minute
+                    cutoff_min = (
+                        max(grace_min, shift_in_min) if shift_in_min is not None else grace_min
+                    )
+                else:
+                    cutoff_min = base_min + start_min
+                # 个人排班班次时长优先（如跨境部 15:30–23:30 的 8 小时班次），
+                # 无排班时间时回退规则 required_minutes。
+                required_minutes = int(rule.required_minutes or 0)
+                if (
+                    shift_in_min is not None
+                    and shift_out_min is not None
+                    and shift_out_min > shift_in_min
+                ):
+                    required_minutes = shift_out_min - shift_in_min
+                fallback_out_min = (
+                    shift_out_min if shift_out_min is not None else base_min + end_min
+                )
+                if check_in_ts is not None and required_minutes:
+                    required_out_min = max(
+                        fallback_out_min,
+                        check_in_ts // 60 + required_minutes,
+                    )
+                else:
+                    # 缺上班卡：按排班下班时间（无排班退回规则 end）判定，不再回退规则 end
+                    required_out_min = fallback_out_min
 
-        # 无班次时间回退原始异常（monthly_buffer / flex / fixed 通用）
-        if cutoff_min is None and ANOMALY_LATE in raw_types:
-            anomalies.add(ANOMALY_LATE)
-            late_minutes = 0
-        if required_out_min is None and ANOMALY_EARLY in raw_types:
-            anomalies.add(ANOMALY_EARLY)
-            early_minutes = 0
+            if check_in_ts is not None and cutoff_min is not None:
+                if check_in_ts // 60 > cutoff_min:
+                    anomalies.add(ANOMALY_LATE)
+                    late_minutes = check_in_ts // 60 - cutoff_min
+            if check_out_ts is not None and required_out_min is not None:
+                if check_out_ts // 60 < required_out_min:
+                    anomalies.add(ANOMALY_EARLY)
+                    early_minutes = required_out_min - check_out_ts // 60
+
+            # 无班次时间回退原始异常（monthly_buffer / flex / fixed 通用）
+            if cutoff_min is None and ANOMALY_LATE in raw_types:
+                anomalies.add(ANOMALY_LATE)
+                late_minutes = 0
+            if required_out_min is None and ANOMALY_EARLY in raw_types:
+                anomalies.add(ANOMALY_EARLY)
+                early_minutes = 0
 
     ordered_types = tuple(key for key in ANOMALY_ORDER if key in anomalies)
     if pending:
@@ -543,6 +640,37 @@ def _apply_late_buffer(days: dict[date, DayJudgment], buffer: LateBuffer) -> Non
         )
 
 
+def _apply_early_buffer(days: dict[date, DayJudgment], buffer: EarlyBuffer) -> None:
+    """月度早退累计：当月累计早退 < 阈值时整月不计早退；达到阈值则按实际分钟计入。"""
+    early_days = [
+        day for day in sorted(days) if ANOMALY_EARLY in days[day].anomaly_types
+    ]
+    if not early_days:
+        return
+    total = sum(days[day].early_minutes for day in early_days)
+    if total >= buffer.threshold_minutes:
+        return
+    for day in early_days:
+        judgment = days[day]
+        remaining = tuple(key for key in judgment.anomaly_types if key != ANOMALY_EARLY)
+        waived = judgment.early_minutes
+        note = (
+            f"早退 {waived} 分钟，当月累计 {total} 分钟不足 {buffer.threshold_minutes} 分钟不计"
+            if waived
+            else f"早退，当月累计不足 {buffer.threshold_minutes} 分钟不计"
+        )
+        if judgment.buffer_note:
+            note = f"{note}；{judgment.buffer_note}"
+        days[day] = replace(
+            judgment,
+            status=_recompute_status(judgment, remaining),
+            anomaly_types=remaining,
+            early_minutes=0,
+            early_waived_minutes=waived,
+            buffer_note=note,
+        )
+
+
 def judge_month(
     records_by_date: Mapping[date, Sequence[Any]],
     shift_days_by_date: Mapping[date, Any],
@@ -583,6 +711,8 @@ def judge_month(
 
     if rule.late_buffer is not None and rule.rule_type != RULE_EXEMPT:
         _apply_late_buffer(days, rule.late_buffer)
+    if rule.early_buffer is not None and rule.rule_type != RULE_EXEMPT:
+        _apply_early_buffer(days, rule.early_buffer)
     return days
 
 

@@ -931,3 +931,53 @@ def test_sync_generate_evidence_with_configured_rule_and_shift(org):
     ).scalars().all()
     assert len(evidence) == 1
     assert evidence[0].anomaly_count == 1
+
+
+def test_shift_flex_config_validation_and_resolution():
+    cleaned = config.validate_config(
+        "shift_flex",
+        {
+            "early_buffer": {"threshold_minutes": 30},
+            "position_shifts": {"仓储主管": {"start": "09:00", "end": "18:00"}},
+        },
+    )
+    assert cleaned == {
+        "early_buffer": {"threshold_minutes": 30},
+        "position_shifts": {"仓储主管": {"start": "09:00", "end": "18:00"}},
+    }
+    with pytest.raises(config.RuleConfigError):
+        config.validate_config("shift_flex", {})
+    with pytest.raises(config.RuleConfigError):
+        config.validate_config("shift_flex", {"early_buffer": {"threshold_minutes": 0}})
+    with pytest.raises(config.RuleConfigError):
+        config.validate_config(
+            "shift_flex",
+            {"early_buffer": {}, "position_shifts": {"仓储主管": {"start": "18:00", "end": "09:00"}}},
+        )
+
+    dept = Department(id="D_WH", name="仓储部", active=True)
+    book = config.RuleBook(
+        departments={"D_WH": dept},
+        bindings_by_department={
+            "D_WH": config.RuleBinding(
+                rule_id=1,
+                rule_key="warehouse",
+                rule_name="仓储排班弹性",
+                rule_type="shift_flex",
+                config=cleaned,
+                sort_order=1,
+                department_id="D_WH",
+                leader_exempt=False,
+            )
+        },
+    )
+    leader = Employee(id="E_WH_LEAD", name="仓库主管", department_id="D_WH", position="仓储主管")
+    picker = Employee(id="E_WH", name="分拣员", department_id="D_WH", position="分拣员")
+    leader_rule = config.resolve_employee_rule(leader, "D_WH", book)
+    assert leader_rule.rule_type == judgment.RULE_SHIFT_FLEX
+    assert leader_rule.early_buffer == judgment.EarlyBuffer(threshold_minutes=30)
+    assert (leader_rule.position_start_minute, leader_rule.position_end_minute) == (540, 1080)
+    picker_rule = config.resolve_employee_rule(picker, "D_WH", book)
+    assert picker_rule.rule_type == judgment.RULE_SHIFT_FLEX
+    assert picker_rule.position_start_minute is None
+    assert picker_rule.position_end_minute is None

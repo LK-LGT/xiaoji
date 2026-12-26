@@ -65,6 +65,19 @@ def _disputed_employee_ids(db: Session, work_date: date) -> set[str]:
     return {row for row in rows if row}
 
 
+def _detail_without_status(detail: str, status: str) -> str:
+    """详情去掉与主状态重复的项（如状态为迟到时详情不再重复「迟到」）。"""
+    detail = (detail or "").strip()
+    if not detail or detail == status:
+        return ""
+    parts = [
+        part.strip()
+        for part in detail.replace("、", ",").split(",")
+        if part.strip() and part.strip() != status
+    ]
+    return "、".join(parts)
+
+
 def collect_anomalies(
     db: Session, work_date: date
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -91,15 +104,17 @@ def collect_anomalies(
             times.append(f"上班 {check_in}")
         if check_out:
             times.append(f"下班 {check_out}")
+        status = row.get("status") or ""
+        detail = _detail_without_status(
+            detail_by_employee.get(employee_id, status), status
+        )
         anomalies.append(
             {
                 "employee_id": employee_id,
                 "employee_name": row.get("employee_name") or "",
                 "department_name": row.get("department_name") or "",
-                "status": row.get("status") or "",
-                "anomaly_detail": detail_by_employee.get(
-                    employee_id, row.get("status") or ""
-                ),
+                "status": status,
+                "anomaly_detail": detail or status,
                 "times": " / ".join(times),
             }
         )

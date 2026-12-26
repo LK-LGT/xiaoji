@@ -289,6 +289,35 @@ class HrLedgerRecord(Base):
     synced_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
 
 
+class HrLedgerApplyLog(Base):
+    """人事流程审批 → 花名册自动回写日志（2026-12-26）。
+
+    每条已通过且处理过的审批记录（转正申请 / 离职申请 数据表中的一行）
+    在这里一条记录，唯一键 (source_table_id, record_id) 保证幂等：
+    ``status='applied'`` 的记录不会再次回写飞书；``failed`` 的下一轮重试。
+    """
+
+    __tablename__ = "hr_ledger_apply_log"
+    __table_args__ = (
+        UniqueConstraint("source_table_id", "record_id", name="uq_hr_ledger_apply_log"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    source_table_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    record_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    flow: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="failed", nullable=False)
+    target_record_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    summary: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_now, onupdate=_now, nullable=False
+    )
+
+
 class Delegation(Base):
     """代理授权（主管请假/外出时的临时委托，P1-4）。
 

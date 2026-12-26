@@ -479,6 +479,15 @@ except Exception as e:
     traceback.print_exc()
 
 try:
+    from .routes.v1 import work_bitable as work_bitable_routes
+    app.include_router(work_bitable_routes.router)
+    print("[APP] Work bitable router registered successfully")
+except Exception as e:
+    print(f"[APP] WARNING: Failed to register work bitable router: {e}")
+    import traceback
+    traceback.print_exc()
+
+try:
     from .routes import department_confirm as department_confirm_routes
     app.include_router(department_confirm_routes.router)
     print("[APP] Department confirm/approval router registered successfully")
@@ -777,6 +786,14 @@ def _startup() -> None:
         start_hr_ledger_scheduler()
     except Exception:
         logging.getLogger(__name__).exception("启动人事台账同步失败")
+    try:
+        # ★ 业务数据 → 新飞书多维表格（周报汇报 / 月度考勤核对 / 考勤异议，2026-12-26）
+        from .services.work_bitable_scheduler import (
+            start as start_work_bitable_scheduler,
+        )
+        start_work_bitable_scheduler()
+    except Exception:
+        logging.getLogger(__name__).exception("启动业务数据多维表格同步失败")
 
 
 @app.on_event("shutdown")
@@ -902,6 +919,13 @@ def _shutdown() -> None:
         stop_hr_ledger_scheduler()
     except Exception:
         logging.getLogger(__name__).exception("停止人事台账同步失败")
+    try:
+        from .services.work_bitable_scheduler import (
+            stop as stop_work_bitable_scheduler,
+        )
+        stop_work_bitable_scheduler()
+    except Exception:
+        logging.getLogger(__name__).exception("停止业务数据多维表格同步失败")
 
 
 # ---------------------------------------------------------------------------
