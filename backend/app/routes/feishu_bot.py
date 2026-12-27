@@ -825,6 +825,113 @@ def _handle_attendance_dispute(
     return {"code": 0, "message": "已发出确认卡"}
 
 
+def _deliver_attendance_export(
+    client: FeishuClient,
+    message: dict[str, Any],
+    employee_id: str,
+    outcome: Any,
+    *,
+    started: float,
+) -> dict[str, Any]:
+    """把查到的考勤渲染成 xlsx 并经飞书 file 消息发出（2026-12-27）。
+
+    飞书发附件是两步：``upload_file`` 拿 file_key → ``send_file_message``。
+    卡片消息不能带附件。
+    """
+    from ..services import feishu_attendance_query as faq
+
+    export = faq.build_export(outcome)
+    file_key = client.upload_file(export.filename, export.content, file_type="xlsx")
+    client.send_file_message(
+        message["open_id"], file_key, title=export.filename
+    )
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    logger.info(
+        "飞书考勤表格导出：viewer=%s target=%s period=%s filename=%s size=%d 耗时=%dms",
+        employee_id,
+        outcome.target.id if outcome.target is not None else "-",
+        outcome.draft.period,
+        export.filename,
+        len(export.content),
+        elapsed_ms,
+    )
+    return {"code": 0, "message": "已发送考勤表格"}
+
+
+def _handle_attendance_export(
+    db: Session,
+    client: FeishuClient,
+    session: Any,
+    message: dict[str, Any],
+    employee,
+    *,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """「我要表格的」—— 用最近一次考勤查询的上下文重查并发表格。"""
+    from ..services import feishu_attendance_query as faq
+
+    started = time.perf_counter()
+    context = faq.load_query_context(session, viewer_id=employee.id)
+    if context is None:
+        feishu_bot.send_card(
+            client,
+            receive_id=message["open_id"],
+            card=faq.build_export_hint_card(),
+        )
+        logger.info(
+            "飞书考勤表格导出：viewer=%s result=no_context 耗时=%dms",
+            employee.id,
+            int((time.perf_counter() - started) * 1000),
+        )
+        return {"code": 0, "message": "表格导出：缺少查询上下文"}
+
+    draft = context.draft()
+    try:
+        outcome = faq.run_query_for_target(
+            db,
+            viewer=employee,
+            target_id=context.target_id,
+            draft=draft,
+            today=today,
+        )
+        if outcome.kind == "found":
+            return _deliver_attendance_export(
+                client, message, employee.id, outcome, started=started
+            )
+    except Exception as exc:  # noqa: BLE001 —— 导出失败回提示卡，不拖垮事件处理
+        log_exception(
+            logger,
+            "飞书考勤表格导出失败 viewer=%s target=%s period=%s",
+            employee.id,
+            context.target_id,
+            draft.period,
+            exc=exc,
+        )
+        feishu_bot.send_card(
+            client,
+            receive_id=message["open_id"],
+            card=feishu_card.build_error_card("考勤表格生成失败，请稍后再试。"),
+        )
+        return {"code": 0, "message": "考勤表格导出失败"}
+
+    # 上下文里的目标已经不可见 / 不存在 —— 与查询同一话术，不泄露存在性
+    faq.clear_query_context(session)
+    db.flush()
+    feishu_bot.send_card(
+        client,
+        receive_id=message["open_id"],
+        card=faq.build_not_found_card(draft),
+    )
+    logger.info(
+        "飞书考勤表格导出：viewer=%s target=%s period=%s result=not_found 耗时=%dms",
+        employee.id,
+        context.target_id,
+        draft.period,
+        int((time.perf_counter() - started) * 1000),
+    )
+    return {"code": 0, "message": "未找到可查员工"}
+
+
 def _handle_attendance_query(
     db: Session,
     client: FeishuClient,
@@ -832,13 +939,15 @@ def _handle_attendance_query(
     text: str,
     employee,
     *,
+    session: Any = None,
     today: date | None = None,
 ) -> dict[str, Any]:
     """考勤查询（只读）：HR / 主管在飞书里查某位员工的月度考勤。
 
     - 可见范围复用考勤板块口径（``attendance_visibility``）；
     - 看不到 / 查不到返回同一句话，不泄露员工是否存在；
-    - 只读，不改会话状态，不写业务数据；
+    - 只读业务数据；仅在会话 ``qa_state`` 记一条「最近查了谁」（给「我要表格的」追问用）；
+    - 同一句里带「表格 / excel / 导出」→ 直接发表格文件（2026-12-27 19:06 李凯）；
     - 日志只记业务字段与耗时，**不记原文**（只记长度）。
     """
     from ..services import feishu_attendance_query as faq
@@ -866,6 +975,38 @@ def _handle_attendance_query(
         return {"code": 0, "message": "考勤查询失败"}
 
     if outcome.kind == "found":
+        # 记住「谁刚查了谁、哪个月」—— 随后的「我要表格的」不再重问
+        if session is not None and outcome.target is not None:
+            faq.remember_query_context(
+                session,
+                viewer_id=employee.id,
+                target_id=outcome.target.id,
+                year=draft.year,
+                month=draft.month,
+            )
+            db.flush()
+        if faq.is_attendance_export_request(text):
+            try:
+                return _deliver_attendance_export(
+                    client, message, employee.id, outcome, started=started
+                )
+            except Exception as exc:  # noqa: BLE001
+                log_exception(
+                    logger,
+                    "飞书考勤表格导出失败 viewer=%s target=%s period=%s",
+                    employee.id,
+                    outcome.target.id if outcome.target is not None else "-",
+                    draft.period,
+                    exc=exc,
+                )
+                feishu_bot.send_card(
+                    client,
+                    receive_id=message["open_id"],
+                    card=feishu_card.build_error_card(
+                        "考勤表格生成失败，请稍后再试。"
+                    ),
+                )
+                return {"code": 0, "message": "考勤表格导出失败"}
         card = faq.build_query_card(outcome)
         result_message = "已返回考勤查询结果"
     elif outcome.kind == "ambiguous":
@@ -958,6 +1099,17 @@ async def _handle_message_event(
     #
     #    ⚠️ **写操作意图优先级更高**（见上），
     #      「填月计划时顺便看看我的绩效」不会被兜底抢走。
+    # 「我要表格的」—— 考勤查询的表格追问（2026-12-27 19:06 李凯）。
+    # detect_intent 认不出这句话（没有「考勤」名词，也不该误当问答），
+    # 必须在问答兜底**之前**接住，用会话里「最近查了谁」的上下文发表格。
+    attendance_export_followup = False
+    if intent == feishu_bot.INTENT_NONE:
+        from ..services import feishu_attendance_query as _faq_probe
+
+        if _faq_probe.is_attendance_export_request(text):
+            intent = feishu_bot.INTENT_ATTENDANCE_QUERY
+            attendance_export_followup = True
+
     if intent == feishu_bot.INTENT_NONE:
         # 只记意图与长度，**不记原文** ——
         # 员工可能顺手问些隐私内容，日志会长期留存。
@@ -1022,7 +1174,13 @@ async def _handle_message_event(
     # ── 考勤查询（2026-12-27）─────────────────────────────────
     # HR / 主管直接在飞书查某位员工的月度考勤（只读）。
     if intent == feishu_bot.INTENT_ATTENDANCE_QUERY:
-        return _handle_attendance_query(db, client, message, text, employee)
+        if attendance_export_followup:
+            return _handle_attendance_export(
+                db, client, session, message, employee
+            )
+        return _handle_attendance_query(
+            db, client, message, text, employee, session=session
+        )
 
     # ── ★ BP-2 / P3：飞书端人工填报 ──────────────────────────
     # ⚠️ **放在 QA 之前** —— 填报是**写操作**，优先级高于只读问答。

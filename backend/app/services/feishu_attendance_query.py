@@ -23,6 +23,7 @@ HR / 主管直接在飞书对小绩说一句就能看到某位员工的：
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
@@ -174,6 +175,144 @@ def is_attendance_query(text: str) -> bool:
     if "考勤" in normalized and (has_month or any(phrase in normalized for phrase in _NO_VERB_OWNED)):
         return True
     return has_month and "打卡记录" in normalized
+
+
+# ===========================================================================
+# 表格导出请求（2026-12-27 19:06 李凯：「我要表格的」）
+# ===========================================================================
+
+#: 「要一份表格 / Excel」的措辞
+EXPORT_REQUEST_KEYWORDS: tuple[str, ...] = (
+    "表格",
+    "excel",
+    "xlsx",
+    "xls",
+    "导出",
+    "下载",
+    "附件",
+    "表格版",
+    "表格的",
+    "表格式",
+    "发我一份",
+    "发我个",
+    "来一份",
+)
+
+#: 夹带这些词说明是在**问怎么用** / 问规则，不是要导出
+_EXPORT_NOT_REQUEST: tuple[str, ...] = (
+    "怎么",
+    "如何",
+    "为什么",
+    "在哪",
+    "哪里",
+    "填",
+    "规则",
+    "说明",
+    "是什么",
+)
+
+
+def is_attendance_export_request(text: str) -> bool:
+    """「我要表格的」/「导出表格」/「发我 excel」这类**表格导出**请求。"""
+    normalized = _normalize(text)
+    if not normalized:
+        return False
+    if any(word in normalized for word in _EXPORT_NOT_REQUEST):
+        return False
+    return any(keyword in normalized for keyword in EXPORT_REQUEST_KEYWORDS)
+
+
+# ===========================================================================
+# 最近一次查询的上下文（跟在「我要表格的」后面用）
+# ===========================================================================
+
+#: 存在 ``BotSession.qa_state`` 里的键名（独立于绩效问答槽位）
+ATTENDANCE_QUERY_STATE_KEY = "attendance_query"
+#: 上下文有效期 / 秒 —— 隔太久就不猜了，重新问
+ATTENDANCE_QUERY_STATE_TTL_SECONDS = 1800
+
+
+@dataclass(frozen=True)
+class AttendanceQueryContext:
+    target_id: str
+    year: int
+    month: int
+
+    def draft(self) -> AttendanceQueryDraft:
+        return AttendanceQueryDraft(
+            year=self.year, month=self.month, explicit_month=True
+        )
+
+
+def remember_query_context(
+    session: Any,
+    *,
+    viewer_id: str,
+    target_id: str,
+    year: int,
+    month: int,
+    now: float | None = None,
+) -> None:
+    """记住「谁刚查了谁、哪个月」—— 给随后的「我要表格的」用。
+
+    ⚠️ 整体替换 ``session.qa_state``（SQLAlchemy 不追踪 JSON 列的内部修改），
+    只动自己的键，不碰绩效问答槽位。
+    """
+    if session is None or not target_id:
+        return
+    raw = getattr(session, "qa_state", None)
+    state = dict(raw) if isinstance(raw, dict) else {}
+    state[ATTENDANCE_QUERY_STATE_KEY] = {
+        "viewer_id": viewer_id,
+        "target_id": target_id,
+        "year": int(year),
+        "month": int(month),
+        "ts": float(now if now is not None else time.time()),
+    }
+    session.qa_state = state
+
+
+def load_query_context(
+    session: Any,
+    *,
+    viewer_id: str,
+    now: float | None = None,
+) -> AttendanceQueryContext | None:
+    """读回最近一次查询上下文；换人 / 过期 / 坏数据 → ``None``。"""
+    if session is None:
+        return None
+    raw = getattr(session, "qa_state", None)
+    if not isinstance(raw, dict):
+        return None
+    item = raw.get(ATTENDANCE_QUERY_STATE_KEY)
+    if not isinstance(item, dict):
+        return None
+    try:
+        if str(item.get("viewer_id") or "") != viewer_id:
+            return None
+        ts = float(item.get("ts") or 0)
+        current = float(now if now is not None else time.time())
+        if current - ts > ATTENDANCE_QUERY_STATE_TTL_SECONDS:
+            return None
+        target_id = str(item.get("target_id") or "")
+        year = int(item.get("year"))
+        month = int(item.get("month"))
+    except (TypeError, ValueError):
+        return None
+    if not target_id or not (1 <= month <= 12):
+        return None
+    return AttendanceQueryContext(target_id=target_id, year=year, month=month)
+
+
+def clear_query_context(session: Any) -> None:
+    if session is None:
+        return
+    raw = getattr(session, "qa_state", None)
+    if not isinstance(raw, dict) or ATTENDANCE_QUERY_STATE_KEY not in raw:
+        return
+    state = dict(raw)
+    state.pop(ATTENDANCE_QUERY_STATE_KEY, None)
+    session.qa_state = state
 
 
 # ===========================================================================
@@ -400,6 +539,65 @@ def run_query(
     )
 
 
+def run_query_for_target(
+    db: Session,
+    *,
+    viewer: Employee,
+    target_id: str,
+    draft: AttendanceQueryDraft,
+    today: date | None = None,
+) -> AttendanceQueryOutcome:
+    """按**已知目标 id** 重新查（「我要表格的」跟进用）。
+
+    ⚠️ 仍会重新做可见范围校验 —— 上下文过期/权限变化时按查不到处理。
+    """
+    today = today or date.today()
+    employees = visible_employees(db, viewer)
+    target = next((row for row in employees if row.id == target_id), None)
+    if target is None:
+        return AttendanceQueryOutcome(kind="not_found", draft=draft)
+    dept_names = _department_names(db, employees)
+    start, end = query_month_range(draft, today=today)
+    no_shift = apn.is_no_shift_employee(db, target.department_id)
+    period = apn.build_employee_period(db, target, start, end, no_shift=no_shift)
+    return AttendanceQueryOutcome(
+        kind="found",
+        draft=draft,
+        target=target,
+        period=period,
+        department_name=dept_names.get(str(target.department_id or ""), ""),
+    )
+
+
+def build_export(outcome: AttendanceQueryOutcome) -> Any:
+    """把已查到的结果渲染成 ``AttendanceExport``（.xlsx）。"""
+    from . import feishu_attendance_export as fae
+
+    assert outcome.period is not None and outcome.target is not None
+    return fae.build_attendance_export(
+        outcome.period,
+        employee_name=outcome.target.name,
+        department_name=outcome.department_name,
+        position=outcome.target.position or "",
+    )
+
+
+def build_export_hint_card() -> dict[str, Any]:
+    """没有上下文时收到「我要表格的」→ 告诉用户怎么要表格。"""
+    lines = [
+        "要谁的考勤表格？请带上姓名和月份直接说，例如：",
+        "- `查李凯 12月考勤 表格`",
+        "- `查我 12月考勤 表格`",
+        "",
+        "我会把月度汇总和逐日明细发成 Excel 文件。",
+    ]
+    return feishu_card.build_card(
+        title="考勤查询 · 表格导出",
+        elements=[feishu_card._markdown("\n".join(lines))],
+        header_template="orange",
+    )
+
+
 def build_query_card(outcome: AttendanceQueryOutcome) -> dict[str, Any]:
     assert outcome.period is not None and outcome.target is not None
     period = outcome.period
@@ -456,17 +654,28 @@ def build_not_found_card(draft: AttendanceQueryDraft) -> dict[str, Any]:
 
 __all__ = [
     "ATTENDANCE_CONTEXT",
+    "ATTENDANCE_QUERY_STATE_KEY",
+    "ATTENDANCE_QUERY_STATE_TTL_SECONDS",
+    "AttendanceQueryContext",
     "AttendanceQueryDraft",
     "AttendanceQueryOutcome",
     "EXPLICIT_DISPUTE_MARKERS",
+    "EXPORT_REQUEST_KEYWORDS",
     "QUERY_VERBS",
     "TargetResolution",
     "build_ambiguous_card",
+    "build_export",
+    "build_export_hint_card",
     "build_not_found_card",
     "build_query_card",
+    "clear_query_context",
+    "is_attendance_export_request",
     "is_attendance_query",
+    "load_query_context",
     "parse_query",
     "query_month_range",
+    "remember_query_context",
     "resolve_target",
     "run_query",
+    "run_query_for_target",
 ]

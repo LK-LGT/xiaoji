@@ -2308,6 +2308,8 @@ def build_attendance_query_card(
         )
     lines += [
         "",
+        "需要 Excel 明细表，直接回我「我要表格的」即可。",
+        "",
         "考勤数据仅作参考，不参与绩效算分。如员工有异议，请让本人对小绩说「X月X号我是…」提出。",
     ]
     return build_card(

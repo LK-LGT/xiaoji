@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 from datetime import date
 
@@ -204,10 +205,40 @@ def _message_event(
 class _Client:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict]] = []
+        self.uploads: list[tuple[str, bytes, str]] = []
+        self.file_messages: list[dict] = []
 
     def send_card_message(self, receive_id, card, **kwargs):
         self.calls.append((receive_id, card))
         return {}
+
+    def upload_file(self, filename, content, *, file_type="xlsx"):
+        self.uploads.append((filename, content, file_type))
+        return f"file_key_{len(self.uploads)}"
+
+    def send_file_message(
+        self, receive_id, file_key, *, receive_id_type="open_id", title=""
+    ):
+        self.file_messages.append(
+            {
+                "receive_id": receive_id,
+                "file_key": file_key,
+                "receive_id_type": receive_id_type,
+                "title": title,
+            }
+        )
+        return {}
+
+
+def _run_with_client(
+    db, text: str, *, open_id: str, message_id: str
+) -> tuple[dict, _Client]:
+    client = _Client()
+    body = _message_event(text, open_id=open_id, message_id=message_id)
+    result = asyncio.run(
+        feishu_bot_routes._handle_message_event(db, client, body)
+    )
+    return result, client
 
 
 def _run(db, text: str, *, open_id: str, message_id: str) -> tuple[dict, list]:
@@ -385,3 +416,124 @@ def test_dispute_phrase_still_routes_to_dispute_in_route(db, people):
     )
     assert result["message"] == "已反问日期"
     assert "需要你补充日期" in json.dumps(calls[0][1], ensure_ascii=False)
+
+
+# ===========================================================================
+# 8. 表格导出（2026-12-27 19:06 李凯：「我要表格的」）
+# ===========================================================================
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["我要表格的", "导出表格", "发我 excel", "给我一份表格版", "下载明细"],
+)
+def test_export_request_detected(text):
+    assert faq.is_attendance_export_request(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["考勤表格怎么填", "表格是什么", "考勤表在哪里看", "今天天气不错", "查谢楚华 12月考勤"],
+)
+def test_export_request_not_detected(text):
+    assert faq.is_attendance_export_request(text) is False
+
+
+def test_query_card_mentions_export_hint(db, people):
+    result, calls = _run(
+        db, "查谢楚华 2026年12月考勤", open_id="ou_hr", message_id="om_q_hint"
+    )
+    assert result["message"] == "已返回考勤查询结果"
+    assert "我要表格的" in json.dumps(calls[0][1], ensure_ascii=False)
+
+
+def test_followup_export_after_query_sends_xlsx(db, people):
+    from openpyxl import load_workbook
+
+    r1, client = _run_with_client(
+        db, "查谢楚华 2026年12月考勤", open_id="ou_hr", message_id="om_e_1"
+    )
+    assert r1["message"] == "已返回考勤查询结果"
+    assert client.uploads == [] and client.file_messages == []
+
+    r2, client = _run_with_client(
+        db, "我要表格的", open_id="ou_hr", message_id="om_e_2"
+    )
+    assert r2["message"] == "已发送考勤表格"
+    assert len(client.uploads) == 1
+    filename, content, file_type = client.uploads[0]
+    assert filename == "谢楚华_2026年12月_考勤明细.xlsx"
+    assert file_type == "xlsx"
+    assert content[:2] == b"PK"
+    assert len(client.file_messages) == 1
+    sent = client.file_messages[0]
+    assert sent["receive_id"] == "ou_hr"
+    assert sent["file_key"] == "file_key_1"
+    assert sent["title"] == filename
+
+    workbook = load_workbook(io.BytesIO(content))
+    sheet = workbook["考勤明细"]
+    values = [cell.value for row in sheet.iter_rows() for cell in row]
+    text = "\n".join(str(v) for v in values if v is not None)
+    assert "谢楚华" in text
+    assert "AI技术部" in text
+    assert "2026-12-10" in text
+    assert "缺下班卡" in text
+    assert "异常" in text
+    assert "正常 1 天" in text and "缺卡 1 天" in text
+
+
+def test_followup_export_without_context_gets_hint(db, people):
+    result, client = _run_with_client(
+        db, "我要表格的", open_id="ou_hr", message_id="om_e_hint"
+    )
+    assert result["message"] == "表格导出：缺少查询上下文"
+    assert client.uploads == [] and client.file_messages == []
+    assert "考勤表格" in json.dumps(client.calls[0][1], ensure_ascii=False)
+
+
+def test_same_message_query_with_export_keyword_sends_file(db, people):
+    result, client = _run_with_client(
+        db, "查谢楚华 2026年12月考勤 表格", open_id="ou_hr", message_id="om_e_same"
+    )
+    assert result["message"] == "已发送考勤表格"
+    assert len(client.uploads) == 1 and len(client.file_messages) == 1
+    assert client.calls == []
+
+
+def test_followup_context_is_per_viewer(db, people):
+    _r1, _c1 = _run_with_client(
+        db, "查谢楚华 2026年12月考勤", open_id="ou_hr", message_id="om_e_v1"
+    )
+    r2, client2 = _run_with_client(
+        db, "我要表格的", open_id="ou_mgr", message_id="om_e_v2"
+    )
+    assert r2["message"] == "表格导出：缺少查询上下文"
+    assert client2.uploads == []
+
+
+def test_followup_export_rechecks_visibility(db, people):
+    _r1, _c1 = _run_with_client(
+        db, "查谢楚华 2026年12月考勤", open_id="ou_hr", message_id="om_e_r1"
+    )
+    people["emp"].employment_status = "inactive"
+    db.flush()
+    r2, client2 = _run_with_client(
+        db, "我要表格的", open_id="ou_hr", message_id="om_e_r2"
+    )
+    assert r2["message"] == "未找到可查员工"
+    assert client2.uploads == [] and client2.file_messages == []
+    assert "没有找到这位员工" in json.dumps(client2.calls[0][1], ensure_ascii=False)
+
+
+def test_query_context_ttl(db, people):
+    session = feishu_bot_routes.feishu_bot.get_or_create_session(
+        db, open_id="ou_hr", app_id="app_test", user_id=""
+    )
+    faq.remember_query_context(
+        session, viewer_id="E_HR", target_id="E_EMP", year=2026, month=12, now=1000.0
+    )
+    ctx = faq.load_query_context(session, viewer_id="E_HR", now=1000.0 + 60)
+    assert ctx is not None and ctx.target_id == "E_EMP" and ctx.month == 12
+    assert faq.load_query_context(session, viewer_id="E_HR", now=1000.0 + 1801) is None
+    assert faq.load_query_context(session, viewer_id="E_OTHER", now=1000.0 + 60) is None
