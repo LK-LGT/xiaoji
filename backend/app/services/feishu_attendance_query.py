@@ -109,6 +109,32 @@ _MONTH_ONLY = re.compile(r"(?<!\d)(\d{1,2})\s*月")
 _PREV_MONTH_WORDS = ("上个月", "上月")
 _THIS_MONTH_WORDS = ("这个月", "本月", "当月", "这月")
 
+#: 没有查询动词时，这些措辞说明是在问规则 / 质疑数据，不是「调取信息」
+_NOT_QUERY_PHRASES: tuple[str, ...] = (
+    "不对",
+    "错误",
+    "有误",
+    "有问题",
+    "说明",
+    "怎么回事",
+    "为什么",
+    "怎么算",
+    "规则",
+    "制度",
+    "政策",
+    "算分",
+    "口径",
+    "标准",
+)
+
+#: 没有动词、没有月份时，「XX的考勤」也算查询（「我的考勤」不算，留给异议/反问）
+_NO_VERB_OWNED: tuple[str, ...] = (
+    "的考勤",
+    "的打卡",
+    "的考勤记录",
+    "的打卡记录",
+)
+
 
 def _normalize(text: str) -> str:
     return (text or "").translate(_FULLWIDTH).strip().lower()
@@ -124,6 +150,12 @@ def is_attendance_query(text: str) -> bool:
 
     但**员工本人的异议**（「11月1号我是休息，不是缺卡」）不能被抢走：
     命中明确异议标记 → 不算查询。
+
+    2026-12-27 18:12 生产第一次真实提问是「谢楚华 2026年12月考勤」——
+    **没有动词**，被旧的「必须有查询动词」规则漏给了异议反问。
+    ⇒ 没动词时：必须是「考勤 / 打卡记录」这种名词短语（不是「11月1号缺卡了」
+    这种叙述）、不带第一人称、不是质疑/规则类措辞，且有明确月份
+    （或「XX的考勤」）才算查询。
     """
     normalized = _normalize(text)
     if not normalized:
@@ -132,7 +164,16 @@ def is_attendance_query(text: str) -> bool:
         return False
     if any(marker in normalized for marker in EXPLICIT_DISPUTE_MARKERS):
         return False
-    return any(verb in normalized for verb in QUERY_VERBS)
+    if any(phrase in normalized for phrase in _NOT_QUERY_PHRASES):
+        return False
+    if any(verb in normalized for verb in QUERY_VERBS):
+        return True
+    if _FIRST_PERSON_RE.search(normalized):
+        return False
+    has_month = bool(_ISO_MONTH.search(normalized) or _MONTH_ONLY.search(normalized))
+    if "考勤" in normalized and (has_month or any(phrase in normalized for phrase in _NO_VERB_OWNED)):
+        return True
+    return has_month and "打卡记录" in normalized
 
 
 # ===========================================================================

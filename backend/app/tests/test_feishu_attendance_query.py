@@ -40,6 +40,10 @@ from backend.app.services import feishu_intent
         "调取李凯 2026年11月的考勤",
         "看下张三的考勤情况",
         "导出我上个月的打卡记录",
+        # 2026-12-27 18:12 生产真实提问：没有动词
+        "谢楚华 2026年12月考勤",
+        "谢楚华 12月考勤",
+        "谢楚华的考勤",
     ],
 )
 def test_query_texts_route_to_attendance_query(text):
@@ -61,6 +65,22 @@ def test_dispute_texts_stay_attendance_dispute(text):
 
 def test_non_attendance_text_is_unaffected():
     assert feishu_intent.detect_intent("你好") == feishu_intent.INTENT_NONE
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "考勤规则是什么",
+        "公司考勤制度怎么算",
+        "12月考勤规则是怎么样的",
+        "我的考勤",
+        "我12月考勤有错误",
+        "11月1号缺卡了",
+        "12月缺卡了",
+    ],
+)
+def test_rule_questions_and_self_claims_are_not_query(text):
+    assert feishu_intent.detect_intent(text) != feishu_intent.INTENT_ATTENDANCE_QUERY
 
 
 # ===========================================================================
