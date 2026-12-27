@@ -13,7 +13,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt ./requirements.txt
-RUN pip install --upgrade pip && pip install -r requirements.txt
+# 镜像源可用构建参数覆盖（国内 ECS 直连 pypi.org 常挂起）：
+#   docker compose build --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple backend
+ARG PIP_INDEX_URL=https://pypi.org/simple
+RUN pip install --upgrade pip -i "$PIP_INDEX_URL" \
+    && pip install -r requirements.txt -i "$PIP_INDEX_URL"
 
 COPY . .
 
