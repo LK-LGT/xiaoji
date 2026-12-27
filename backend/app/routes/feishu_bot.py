@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from datetime import date
 from typing import Any
 
@@ -824,6 +825,70 @@ def _handle_attendance_dispute(
     return {"code": 0, "message": "已发出确认卡"}
 
 
+def _handle_attendance_query(
+    db: Session,
+    client: FeishuClient,
+    message: dict[str, Any],
+    text: str,
+    employee,
+    *,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """考勤查询（只读）：HR / 主管在飞书里查某位员工的月度考勤。
+
+    - 可见范围复用考勤板块口径（``attendance_visibility``）；
+    - 看不到 / 查不到返回同一句话，不泄露员工是否存在；
+    - 只读，不改会话状态，不写业务数据；
+    - 日志只记业务字段与耗时，**不记原文**（只记长度）。
+    """
+    from ..services import feishu_attendance_query as faq
+
+    started = time.perf_counter()
+    draft = faq.parse_query(text, today=today)
+    try:
+        outcome = faq.run_query(
+            db, viewer=employee, draft=draft, text=text, today=today
+        )
+    except Exception as exc:  # noqa: BLE001 —— 查询失败回提示卡，不拖垮事件处理
+        log_exception(
+            logger,
+            "飞书考勤查询失败 viewer=%s period=%s 文本长度=%d",
+            employee.id,
+            draft.period,
+            len(text),
+            exc=exc,
+        )
+        feishu_bot.send_card(
+            client,
+            receive_id=message["open_id"],
+            card=feishu_card.build_error_card("考勤查询失败，请稍后再试。"),
+        )
+        return {"code": 0, "message": "考勤查询失败"}
+
+    if outcome.kind == "found":
+        card = faq.build_query_card(outcome)
+        result_message = "已返回考勤查询结果"
+    elif outcome.kind == "ambiguous":
+        card = faq.build_ambiguous_card(outcome)
+        result_message = "同名员工，已请补充部门"
+    else:
+        card = faq.build_not_found_card(draft)
+        result_message = "未找到可查员工"
+
+    feishu_bot.send_card(client, receive_id=message["open_id"], card=card)
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    logger.info(
+        "飞书考勤查询：viewer=%s target=%s period=%s result=%s 耗时=%dms 文本长度=%d",
+        employee.id,
+        outcome.target.id if outcome.target is not None else "-",
+        draft.period,
+        outcome.kind,
+        elapsed_ms,
+        len(text),
+    )
+    return {"code": 0, "message": result_message}
+
+
 async def _handle_message_event(
     db: Session,
     client: FeishuClient,
@@ -907,6 +972,7 @@ async def _handle_message_event(
         feishu_bot.INTENT_MONTH_PLAN,
         feishu_bot.INTENT_MANUAL_METRIC,
         feishu_bot.INTENT_ATTENDANCE,
+        feishu_bot.INTENT_ATTENDANCE_QUERY,
         feishu_scheme.INTENT,
         feishu_bot.INTENT_PERFORMANCE_QA,
     ):
@@ -952,6 +1018,11 @@ async def _handle_message_event(
         return _handle_attendance_dispute(
             db, client, session, message, text, employee
         )
+
+    # ── 考勤查询（2026-12-27）─────────────────────────────────
+    # HR / 主管直接在飞书查某位员工的月度考勤（只读）。
+    if intent == feishu_bot.INTENT_ATTENDANCE_QUERY:
+        return _handle_attendance_query(db, client, message, text, employee)
 
     # ── ★ BP-2 / P3：飞书端人工填报 ──────────────────────────
     # ⚠️ **放在 QA 之前** —— 填报是**写操作**，优先级高于只读问答。

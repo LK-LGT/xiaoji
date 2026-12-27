@@ -2245,6 +2245,78 @@ def build_attendance_monthly_card(
     )
 
 
+def build_attendance_query_card(
+    *,
+    employee_name: str,
+    department_name: str,
+    position: str,
+    period_label: str,
+    start: Any,
+    end: Any,
+    absent_days: Any,
+    leave_days: Any = (),
+    counts: dict[str, Any] | None = None,
+    no_shift: bool = False,
+    has_days: bool = True,
+) -> dict[str, Any]:
+    """飞书端查员工考勤：月度汇总 + 异常日期明细（异常日**全部列出**，不截断）。"""
+    counts = counts or {}
+    identity = employee_name
+    extras = [part for part in (department_name, position) if part]
+    if extras:
+        identity = f"{identity}（{' · '.join(extras)}）"
+
+    lines = [
+        f"**员工**：{identity}",
+        f"**月份**：{period_label}（{_md_range(start, end)}）",
+        "",
+    ]
+    if not has_days:
+        lines.append("本月暂无考勤排班或打卡数据。")
+    else:
+        parts = [f"正常 {counts.get('normal', 0)} 天"]
+        if not no_shift:
+            parts.append(f"迟到 {counts.get('late', 0)} 次")
+            parts.append(f"早退 {counts.get('early_leave', 0)} 次")
+        for key, label in (
+            ("missing", "缺卡"),
+            ("absent", "旷工"),
+            ("leave", "请假/休假"),
+            ("exempt", "免打卡"),
+            ("rest", "休息"),
+        ):
+            if counts.get(key):
+                parts.append(f"{label} {counts[key]} 天")
+        parts.append(f"共 {counts.get('total_days', 0)} 天")
+        lines.append("**月度汇总**")
+        lines.append(" · ".join(parts))
+        lines.append("")
+        lines.append("**异常日期明细**")
+        if absent_days:
+            lines.extend(_period_day_lines(absent_days))
+        else:
+            lines.append("无异常记录。")
+        leave_days = list(leave_days or [])
+        if leave_days:
+            lines.append("")
+            lines.append("**请假 / 免打卡**")
+            lines.extend(_period_day_lines(leave_days))
+    if no_shift:
+        lines.append("")
+        lines.append(
+            "说明：该员工所在部门未配置排班，按无排班口径（只看是否有上下班卡）判定。"
+        )
+    lines += [
+        "",
+        "考勤数据仅作参考，不参与绩效算分。如员工有异议，请让本人对小绩说「X月X号我是…」提出。",
+    ]
+    return build_card(
+        title=f"考勤查询 · {employee_name} · {period_label}",
+        elements=[_markdown("\n".join(lines))],
+        header_template="blue",
+    )
+
+
 def build_attendance_reconcile_card(
     *,
     employee_name: str,
@@ -2440,6 +2512,7 @@ __all__ = [
     "build_weekly_report_table_form_card",
     "build_weekly_report_text_form_card",
     "build_card",
+    "build_attendance_query_card",
     "build_daily_metric_card",
     "build_daily_metric_pending_card",
     "build_daily_metric_saved_card",

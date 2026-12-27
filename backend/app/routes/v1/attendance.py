@@ -30,7 +30,6 @@ from ...domain.models import (
     AttendanceRecord,
     Department,
     Employee,
-    EmployeeDepartment,
 )
 from ...exceptions import PermissionDenied, RecordNotFound
 from ...services import (
@@ -46,6 +45,10 @@ from ...services.access_control import (
     can_access_employee,
 )
 from ...services.attendance_sync import AttendanceSyncService
+from ...services.attendance_visibility import (
+    can_view_all_attendance,
+    visible_employee_ids,
+)
 from ...services.feishu_client import FeishuClient, FeishuError
 
 router = APIRouter(prefix="/v1/attendance", tags=["attendance"])
@@ -145,54 +148,11 @@ def _visible_employee_ids(
 ) -> set[str]:
     """计算当前用户在考勤明细里**可见的员工范围**。
 
-    与 ``can_access_employee`` 保持同一套业务口径，但一次性算成 id 集合，
-    避免「按人逐个校验」带来的 N+1 查询：
-
-    - 本人：恒可见；
-    - HR / 管理员 / ``VIEW_ALL_SCORES``：全部在职员工（管理员看全员是
-      本需求显式要求；``VIEW_ALL_SCORES`` 本身只授予 HR，不授予管理员）；
-    - 主管：汇报线**全链**下属（含间接下属）+ 代理授权范围；
-    - 部门负责人：所管理部门（含下级部门）成员，含兼岗员工。
+    口径集中在 ``services.attendance_visibility``，飞书端考勤查询共用同一套。
     """
-    if can_view_all:
-        ids = set(
-            db.execute(
-                select(Employee.id).where(Employee.employment_status == "active")
-            ).scalars()
-        )
-        ids.add(current_user.id)
-        return ids
-
-    ids: set[str] = {current_user.id}
-    ids |= set(context.reporting_line_ids)
-    ids |= set(context.delegated_employee_ids)
-
-    if "department_leader" in context.roles and context.managed_department_ids:
-        managed = set(context.managed_department_ids)
-        ids |= set(
-            db.execute(
-                select(Employee.id).where(Employee.department_id.in_(managed))
-            ).scalars()
-        )
-        ids |= set(
-            db.execute(
-                select(EmployeeDepartment.employee_id).where(
-                    EmployeeDepartment.department_id.in_(managed)
-                )
-            ).scalars()
-        )
-
-    # 已离职的人不出现在日常考勤里；本人除外（自己仍可查历史）。
-    active = set(
-        db.execute(
-            select(Employee.id).where(
-                Employee.id.in_(ids),
-                Employee.employment_status == "active",
-            )
-        ).scalars()
+    return visible_employee_ids(
+        db, current_user, context, can_view_all=can_view_all
     )
-    active.add(current_user.id)
-    return active
 
 
 _SCOPE_LABELS = {
@@ -382,11 +342,7 @@ def list_visible_attendance_records(
         raise HTTPException(status_code=400, detail="查询区间不能超过 366 天")
 
     context = build_access_context(db, current_user)
-    can_view_all = (
-        context.has_permission(PermissionAction.VIEW_ALL_SCORES)
-        or "hr" in context.roles
-        or "admin" in context.roles
-    )
+    can_view_all = can_view_all_attendance(context)
     allowed_ids = _visible_employee_ids(
         db, current_user, context, can_view_all=can_view_all
     )

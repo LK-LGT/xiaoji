@@ -66,6 +66,9 @@ INTENT_MANUAL_METRIC = "manual_metric"
 #: 考勤异议（写操作）—— 员工在对话框里核对月度考勤（2026-12-05）
 INTENT_ATTENDANCE = "attendance_dispute"
 
+#: 考勤查询（只读）—— HR / 主管在飞书里查某位员工的月度考勤（2026-12-27）
+INTENT_ATTENDANCE_QUERY = "attendance_query"
+
 #: 周报（写操作）—— 部门主管在飞书上交周报（2026-12-09）
 INTENT_WEEKLY_REPORT = "weekly_report"
 
@@ -231,6 +234,14 @@ def detect_intent(text: str) -> str:
     if any(keyword in normalized for keyword in CANCEL_KEYWORDS):
         return INTENT_CANCEL
 
+    # ── ①.4 考勤查询（只读）──────────────────────────────
+    # ⚠️ 必须排在考勤异议之前 —— 旧的异议判定只要出现「考勤」就命中，
+    #    「查一下谢楚华 11 月考勤」会被反问「哪几天有问题」。
+    from .feishu_attendance_query import is_attendance_query
+
+    if is_attendance_query(normalized):
+        return INTENT_ATTENDANCE_QUERY
+
     # ── ①.5 考勤异议 ──────────────────────────────────────
     # ⚠️ 必须出现考勤语境词（考勤/缺卡/复核…），
     #    「我想休息」这类日常话**不能**被抢走。
@@ -284,6 +295,7 @@ def is_performance_related(text: str) -> bool:
 __all__ = [
     "CANCEL_KEYWORDS",
     "INTENT_ATTENDANCE",
+    "INTENT_ATTENDANCE_QUERY",
     "INTENT_CANCEL",
     "INTENT_MANUAL_METRIC",
     "INTENT_MONTH_PLAN",
