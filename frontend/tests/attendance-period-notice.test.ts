@@ -55,3 +55,15 @@ test('页面说明无排班部门只判正常上下班、不印时间', () => {
 test('异议表展示来源（对话/卡片）', () => {
   assert.match(view, /row\.source === 'chat' \? '对话' : '卡片'/)
 })
+
+test('月度核对审核通过并结转余休（天→小时）接口与页面', () => {
+  assert.match(api, /'\/attendance\/reconcile\/approve'/)
+  assert.match(api, /'\/attendance\/rest-balances'/)
+  assert.match(api, /export function nextPeriodKey/)
+  assert.match(view, /approveAttendanceReconcile/)
+  assert.match(view, /fetchAttendanceRestBalances/)
+  assert.match(view, /审核通过并结转余休/)
+  assert.match(view, /余休结转/)
+  assert.match(view, /本月请假抵扣/)
+  assert.match(view, /:disabled="!reconcileApprovableCount"/)
+})

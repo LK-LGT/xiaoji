@@ -899,3 +899,58 @@ export async function saveAttendanceRestRule(payload: {
 export async function deleteAttendanceRestRule(ruleId: number) {
   return http.delete<AttendanceSettings, AttendanceSettings>(`/attendance/settings/rest-rules/${ruleId}`)
 }
+
+// ── 余休结转（2027-01-02）：月度核对审核通过后，余休天数按每日工时换算为小时结转到次月 ──
+
+export interface AttendanceRestBalanceItem {
+  employee_id: string
+  employee_name: string
+  department_id: string | null
+  department_name: string
+  source_period_key: string
+  period_key: string
+  carry_days: number
+  daily_hours: number
+  carry_hours: number
+  leave_days: number
+  deducted_hours: number
+  remaining_hours: number
+  approved_by: string
+  approved_at: string | null
+}
+
+export interface AttendanceRestBalanceList {
+  periodKey: string
+  items: AttendanceRestBalanceItem[]
+  total: number
+}
+
+export interface AttendanceRestCarryApproveResult {
+  period_key: string
+  target_period_key: string
+  approved: number
+  skipped_unconfirmed: number
+  skipped_existing: number
+  skipped_inactive: number
+}
+
+export async function approveAttendanceReconcile(periodKey: string) {
+  return http.post<AttendanceRestCarryApproveResult, AttendanceRestCarryApproveResult>(
+    '/attendance/reconcile/approve',
+    { periodKey },
+  )
+}
+
+export async function fetchAttendanceRestBalances(periodKey: string) {
+  return http.get<AttendanceRestBalanceList, AttendanceRestBalanceList>(
+    '/attendance/rest-balances',
+    { params: { periodKey } },
+  )
+}
+
+/** 由周期键取次月周期键（2026-12 → 2027-01）。 */
+export function nextPeriodKey(periodKey: string): string {
+  const [year, month] = periodKey.split('-').map((part) => Number(part))
+  if (!year || !month) return periodKey
+  return month === 12 ? `${year + 1}-01` : `${year}-${String(month + 1).padStart(2, '0')}`
+}

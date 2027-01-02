@@ -224,6 +224,10 @@ class TemplateReport:
     rest_or_unscheduled: int
     in_shift_hours: float
     makeup_count: int
+    # 上月审核通过结转的余休（小时口径）及本月请假抵扣
+    carry_hours: float = 0.0
+    carry_deducted_hours: float = 0.0
+    carry_remaining_hours: float = 0.0
 
 
 def template_export_filename(employee_name: str, year: int, month: int) -> str:
@@ -721,6 +725,31 @@ def collect_template_report(
             expected_dates=expected_dates,
         )
 
+    # 上月审核通过结转的余休（小时）：次月请假按小时自动抵扣
+    carry_hours = 0.0
+    carry_deducted_hours = 0.0
+    carry_remaining_hours = 0.0
+    employee_id = getattr(getattr(period, "employee", None), "id", None)
+    if employee_id:
+        from .attendance_rest_balance import balance_summary_for_report
+
+        carry = balance_summary_for_report(
+            db,
+            employee_id=str(employee_id),
+            period_key=f"{year}-{month:02d}",
+            leave_days=leave_count,
+        )
+        if carry is not None:
+            carry_hours = carry["carry_hours"]
+            carry_deducted_hours = carry["deducted_hours"]
+            carry_remaining_hours = carry["remaining_hours"]
+            remark = (
+                f"{remark}；上月结转余休 {carry_hours:g} 小时"
+                f"（{carry['carry_days']:g} 天×{carry['daily_hours']:g} 小时），"
+                f"本月请假抵扣 {carry_deducted_hours:g} 小时，"
+                f"余休结余 {carry_remaining_hours:g} 小时"
+            )
+
     shift_label = (
         "不设置班次，随时打卡"
         if getattr(period, "no_shift", False) or not shift_window
@@ -772,6 +801,9 @@ def collect_template_report(
         rest_or_unscheduled=covered_days - expected_count - len(rest_attended),
         in_shift_hours=round(in_shift_hours, 1),
         makeup_count=makeup_count,
+        carry_hours=carry_hours,
+        carry_deducted_hours=carry_deducted_hours,
+        carry_remaining_hours=carry_remaining_hours,
     )
 
 

@@ -18,6 +18,7 @@ from sqlalchemy import (
     JSON,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -162,3 +163,35 @@ class AttendanceMonthDispute(Base):
     )
     handled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+
+
+class AttendanceRestBalance(Base):
+    """月度考勤核对审核通过后，结转到次月的余休余额（小时口径，迁移 0069）。
+
+    - ``source_period_key``：产生余休的月份（如 ``2026-12``）；
+    - ``period_key``：余额生效的月份（次月，如 ``2027-01``）；
+    - ``carry_days`` × ``daily_hours`` = ``carry_hours``（天数换算成小时）；
+    - 次月有请假/调休时按小时抵扣，剩余 = carry_hours − 抵扣小时。
+    """
+
+    __tablename__ = "attendance_rest_balance"
+    __table_args__ = (
+        UniqueConstraint("employee_id", "period_key", name="uq_attendance_rest_balance"),
+        Index("ix_attendance_rest_balance_period", "period_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("employee.id"), nullable=False
+    )
+    source_period_key: Mapped[str] = mapped_column(String(16), nullable=False)
+    period_key: Mapped[str] = mapped_column(String(16), nullable=False)
+    carry_days: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    daily_hours: Mapped[float] = mapped_column(Float, default=9.0, nullable=False)
+    carry_hours: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    approved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_now, onupdate=_now, nullable=False
+    )

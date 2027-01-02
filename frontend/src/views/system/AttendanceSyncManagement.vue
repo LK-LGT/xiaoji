@@ -453,7 +453,22 @@
             >
               立即锁定（{{ reconcileLockableCount }}）
             </el-button>
+            <el-button
+              type="success"
+              :loading="approving"
+              :disabled="!reconcileApprovableCount"
+              @click="approveNow"
+            >
+              审核通过并结转余休（{{ reconcileApprovableCount }}）
+            </el-button>
           </div>
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            class="mt16"
+            title="审核通过后，已确认员工的「本月余休」会按每日工时换算成小时，结转到次月（例如余休 1 天 × 9 小时 = 9 小时）；次月请假/调休按小时自动抵扣。"
+          />
 
           <div class="metric-grid mt16">
             <div class="metric success">
@@ -502,6 +517,43 @@
             <el-table-column prop="disputeCount" label="异议数" width="90" />
           </el-table>
 
+          <h3 class="mt16">
+            余休结转（{{ nextPeriodKey(reconcilePeriod.trim()) }}，小时口径）
+          </h3>
+          <el-table
+            :data="restBalances"
+            v-loading="restBalanceLoading"
+            empty-text="次月暂无余休结转记录（先确认，再点「审核通过并结转余休」）"
+          >
+            <el-table-column prop="employeeName" label="员工" width="110" />
+            <el-table-column prop="departmentName" label="部门" width="150" />
+            <el-table-column prop="sourcePeriodKey" label="来源月份" width="100" />
+            <el-table-column label="余休(天)" width="90">
+              <template #default="{ row }">{{ formatHours(row.carryDays) }}</template>
+            </el-table-column>
+            <el-table-column label="每日工时" width="90">
+              <template #default="{ row }">{{ formatHours(row.dailyHours) }}</template>
+            </el-table-column>
+            <el-table-column label="结转(小时)" width="100">
+              <template #default="{ row }">{{ formatHours(row.carryHours) }}</template>
+            </el-table-column>
+            <el-table-column label="本月请假抵扣(小时)" width="140">
+              <template #default="{ row }">
+                {{ formatHours(row.deductedHours) }}（{{ row.leaveDays }} 天）
+              </template>
+            </el-table-column>
+            <el-table-column label="余额(小时)" width="100">
+              <template #default="{ row }">
+                <el-tag :type="row.remainingHours < 0 ? 'danger' : 'success'">
+                  {{ formatHours(row.remainingHours) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="审核时间" width="170">
+              <template #default="{ row }">{{ formatDateTime(row.approvedAt) }}</template>
+            </el-table-column>
+          </el-table>
+
           <h3 class="mt16">异议记录</h3>
           <el-table :data="disputes" empty-text="暂无异议">
             <el-table-column prop="employeeName" label="员工" width="120" />
@@ -534,7 +586,10 @@ import {
   fetchAttendancePeriodNoticeLogs,
   fetchAttendancePeriodNoticeStatus,
   fetchAttendanceReconcile,
+  fetchAttendanceRestBalances,
   fetchAttendanceSchedulerStatus,
+  approveAttendanceReconcile,
+  nextPeriodKey,
   lockAttendanceReconcile,
   remindAttendanceReconcile,
   triggerAttendanceSync,
@@ -811,6 +866,9 @@ const reconcileItems = ref<AttendanceReconcileItem[]>([])
 const disputes = ref<AttendanceDisputeItem[]>([])
 const reminding = ref(false)
 const locking = ref(false)
+const approving = ref(false)
+const restBalanceLoading = ref(false)
+const restBalances = ref<Array<Record<string, any>>>([])
 
 const PERIOD_TYPE_LABELS: Record<string, string> = {
   weekly: '周报',
@@ -846,6 +904,17 @@ const reconcileLockableCount = computed(() => {
   return summary.pending + summary.disputed + summary.reminded
 })
 
+const reconcileApprovableCount = computed(() => {
+  const summary = reconcileSummary.value
+  if (!summary) return 0
+  return (summary.confirmed ?? 0) + (summary.locked ?? 0)
+})
+
+function formatHours(value: number | null | undefined) {
+  const num = Number(value ?? 0)
+  return Number.isInteger(num) ? String(num) : num.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
+}
+
 async function loadPeriodLogs() {
   periodLoading.value = true
   periodError.value = ''
@@ -876,19 +945,35 @@ async function loadReconcile() {
     return
   }
   reconcileLoading.value = true
+  restBalanceLoading.value = true
   reconcileError.value = ''
   try {
-    const [data, disputeData] = await Promise.all([
+    const [data, disputeData, balanceData] = await Promise.all([
       fetchAttendanceReconcile(key),
       fetchAttendanceDisputes({ periodKey: key }),
+      fetchAttendanceRestBalances(nextPeriodKey(key)).catch(() => ({ periodKey: key, items: [], total: 0 })),
     ])
     reconcileSummary.value = data.summary
     reconcileItems.value = data.items
     disputes.value = disputeData.items
+    restBalances.value = (balanceData.items || []).map((item) => ({
+      ...item,
+      employeeName: item.employee_name,
+      departmentName: item.department_name,
+      sourcePeriodKey: item.source_period_key,
+      carryDays: item.carry_days,
+      dailyHours: item.daily_hours,
+      carryHours: item.carry_hours,
+      leaveDays: item.leave_days,
+      deductedHours: item.deducted_hours,
+      remainingHours: item.remaining_hours,
+      approvedAt: item.approved_at,
+    }))
   } catch (err) {
     reconcileError.value = err instanceof Error ? err.message : '核对数据读取失败'
   } finally {
     reconcileLoading.value = false
+    restBalanceLoading.value = false
   }
 }
 
@@ -943,6 +1028,31 @@ async function lockNow() {
     ElMessage.error(err instanceof Error ? err.message : '锁定失败')
   } finally {
     locking.value = false
+  }
+}
+
+async function approveNow() {
+  const key = reconcilePeriod.value.trim()
+  try {
+    await ElMessageBox.confirm(
+      `将把 ${key} 已确认/已锁定员工的余休按每日工时换算成小时，结转到 ${nextPeriodKey(key)}（次月请假按小时抵扣），确定继续？`,
+      '审核通过并结转余休',
+      { type: 'warning', confirmButtonText: '审核通过', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  approving.value = true
+  try {
+    const result = await approveAttendanceReconcile(key)
+    ElMessage.success(
+      `已结转 ${result.approved ?? 0} 人到 ${result.target_period_key}（未确认跳过 ${result.skipped_unconfirmed ?? 0} 人）`,
+    )
+    await loadReconcile()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '审核失败')
+  } finally {
+    approving.value = false
   }
 }
 

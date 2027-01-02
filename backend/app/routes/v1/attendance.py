@@ -1044,3 +1044,51 @@ def delete_attendance_rest_rule(
         raise HTTPException(status_code=404, detail="规则不存在")
     db.commit()
     return {"code": 0, "data": serialize_settings(db)}
+
+
+@router.post("/reconcile/approve")
+def approve_attendance_reconcile(
+    body: _ReconcileActionBody,
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """人事部审核通过：把已确认员工的余休（天→小时）结转到次月。"""
+    _require_sync_permission(db, current_user)
+    from ...services.attendance_rest_balance import approve_and_carry
+    from ...services.weekly_report_reminder import local_now
+
+    key = _parse_period_key(body.periodKey)
+    result = approve_and_carry(
+        db, key, approved_by=current_user.id, now=local_now()
+    )
+    return {"code": 0, "data": result}
+
+
+@router.get("/rest-balances")
+def list_attendance_rest_balances(
+    period_key: str = Query(alias="periodKey"),
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """某生效月份的余休结转余额（小时口径，含次月请假抵扣）。"""
+    _require_management_permission(db, current_user)
+    from ...domain.models import Department
+    from ...services.attendance_rest_balance import list_balances
+
+    key = _parse_period_key(period_key)
+    items = list_balances(db, key)
+    dept_ids = {item["department_id"] for item in items if item["department_id"]}
+    dept_names: dict[str, str] = {}
+    if dept_ids:
+        dept_names = {
+            str(dept_id): name
+            for dept_id, name in db.execute(
+                select(Department.id, Department.name).where(Department.id.in_(dept_ids))
+            ).all()
+        }
+    for item in items:
+        item["department_name"] = dept_names.get(str(item["department_id"] or ""), "")
+    return {
+        "code": 0,
+        "data": {"periodKey": key, "items": items, "total": len(items)},
+    }
