@@ -12,6 +12,8 @@
       </div>
     </div>
 
+    <EmployeeLifecycleFlow active="ledger" />
+
     <el-tabs v-model="activeTableId" class="ledger-tabs" @tab-change="handleTabChange">
       <el-tab-pane v-for="table in tables" :key="table.tableId" :name="table.tableId">
         <template #label>
@@ -118,6 +120,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import EmployeeLifecycleFlow from '@/components/EmployeeLifecycleFlow.vue'
 import {
   getHrLedgerTable,
   getHrLedgerTables,

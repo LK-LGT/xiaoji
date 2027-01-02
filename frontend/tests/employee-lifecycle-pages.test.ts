@@ -33,7 +33,7 @@ test('入职办理不再只调用旧的建号接口', () => {
   assert.equal(register.includes('registerEmployee('), false)
 })
 
-test('转正/调动页面展示试用期名单与提醒检查', () => {
+test('转正/调岗页面展示试用期名单与提醒检查', () => {
   assert.match(transfers, /getLifecycleProbations/)
   assert.match(transfers, /runLifecycleReminders/)
   assert.match(transfers, /试用期员工/)
@@ -50,7 +50,7 @@ test('员工花名册展示生命周期阶段列与筛选', () => {
   assert.match(management, /probation/)
 })
 
-test('转正/调动页面展示转正申请台账而非占位空页', () => {
+test('转正/调岗页面展示转正申请台账而非占位空页', () => {
   assert.match(transfers, /HrLedgerTableView/)
   assert.match(transfers, /tblU0LEJtUNzx3Rz/)
   assert.match(transfers, /转正申请/)

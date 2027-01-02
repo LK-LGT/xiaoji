@@ -15,6 +15,8 @@
       </div>
     </div>
 
+    <EmployeeLifecycleFlow active="roster" />
+
     <div class="filter-bar">
       <el-input v-model="filters.keyword" clearable placeholder="姓名、账号、工号或手机号" @keyup.enter="loadUsers" />
       <el-select v-model="filters.deptId" clearable filterable placeholder="归属组织">
@@ -88,6 +90,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules, type UploadFile } from 'element-plus'
 import { useRouter } from 'vue-router'
+import EmployeeLifecycleFlow from '@/components/EmployeeLifecycleFlow.vue'
 import { changeUserStatus, downloadBlob, downloadUserImportTemplate, exportUsers, flattenDepartments, getSystemOptions, getUsers, importUsers, resetUserPassword, updateUser, type PageResult, type SystemOptions, type UserItem } from '@/api/system'
 import { useAutoQuery } from '@/composables/useAutoQuery'
 import { roleLabel } from '@/views/profile/profilePresentation'

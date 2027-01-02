@@ -12,6 +12,8 @@
       </div>
     </div>
 
+    <EmployeeLifecycleFlow active="headcount" />
+
     <div class="filter-bar">
       <el-input v-model="filters.keyword" clearable placeholder="单号、岗位或增员原因" @keyup.enter="search" />
       <el-select v-model="filters.department_id" clearable filterable placeholder="申请部门">
@@ -157,6 +159,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
+import EmployeeLifecycleFlow from '@/components/EmployeeLifecycleFlow.vue'
 import {
   approveHeadcountRequest,
   cancelHeadcountRequest,

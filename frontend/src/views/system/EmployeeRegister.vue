@@ -9,6 +9,8 @@
       <el-button @click="router.push('/system/employees')">查看员工花名册</el-button>
     </div>
 
+    <EmployeeLifecycleFlow active="register" />
+
     <div class="register-layout">
       <section class="section-card register-form-panel">
         <div class="section-header">
@@ -121,6 +123,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { useRouter } from 'vue-router'
 import HrLedgerTableView from '@/components/HrLedgerTableView.vue'
+import EmployeeLifecycleFlow from '@/components/EmployeeLifecycleFlow.vue'
 import { getSystemOptions, type SystemOptions } from '@/api/system'
 import {
   completeLifecycleOnboarding,

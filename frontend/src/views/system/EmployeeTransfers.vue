@@ -3,11 +3,13 @@
     <div class="page-header">
       <div>
         <span class="eyebrow">EMPLOYEE TRANSFER</span>
-        <h1 class="page-title">转正/调动</h1>
+        <h1 class="page-title">转正/调岗</h1>
         <p class="page-subtitle">试用期员工名单与转正到期提醒；转正审批通过后自动回写花名册并将本地员工转为正式。数据来自飞书人事台账。</p>
       </div>
       <el-button @click="router.push('/system/employees')">查看员工花名册</el-button>
     </div>
+
+    <EmployeeLifecycleFlow active="transfers" />
 
     <div class="section-card probation-section">
       <div class="section-header">
@@ -130,6 +132,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import HrLedgerTableView from '@/components/HrLedgerTableView.vue'
+import EmployeeLifecycleFlow from '@/components/EmployeeLifecycleFlow.vue'
 import {
   getLifecycleProbations,
   runLifecycleReminders,
