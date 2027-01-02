@@ -43,12 +43,12 @@ test('系统端「员工管理」收起为分组菜单，按顺序包含六个�
   assert.deepEqual(
     group.children?.map((child) => [child.label, child.path]),
     [
-      ['员工花名册', '/system/employees'],
       ['增员需求', '/system/headcount-requests'],
-      ['人事台账', '/system/hr-ledger'],
       ['入职办理', '/system/employee-register'],
       ['转正/调岗', '/system/employee-transfers'],
       ['离职管理', '/system/employee-offboarding'],
+      ['员工花名册', '/system/employees'],
+      ['人事台账', '/system/hr-ledger'],
     ],
   )
   assert.equal(
@@ -72,7 +72,7 @@ test('分组内子菜单按权限过滤，无任何可见子项时隐藏分组',
   assert.ok(group)
   assert.deepEqual(
     group.children?.map((child) => child.label),
-    ['员工花名册', '转正/调岗', '离职管理'],
+    ['转正/调岗', '离职管理', '员工花名册'],
   )
 
   const noEmployeePermission = visibleWorkspaceEntries(system, ['system:dashboard:view'])
@@ -148,7 +148,7 @@ test('系统管理端菜单按业务分组收纳，不再大量平铺', () => {
       ['今日待办', '/system/todo', undefined],
       ['统计分析', '', ['数据看板', '星座分布', '性格测试', '部门人数分布', '在职状态统计']],
       ['人事日历', '/system/hr-calendar', undefined],
-      ['员工管理', '', ['员工花名册', '增员需求', '人事台账', '入职办理', '转正/调岗', '离职管理']],
+      ['员工管理', '', ['增员需求', '入职办理', '转正/调岗', '离职管理', '员工花名册', '人事台账']],
       ['考勤与同步', '', ['考勤管理', '考勤设置', '考勤同步', '飞书同步', '工作日规则']],
       ['学历资质', '', ['学历档案', '学历智能识别', '学历验证']],
       ['薪酬绩效', '', ['薪酬管理', '绩效管理', '考核方案管理', '绩效分析', '周报维度设置', '周报汇总', 'OKR']],
