@@ -378,6 +378,46 @@ def _offboard_details(fields: dict[str, Any] | None) -> tuple[date | None, set[s
     )
 
 
+def _apply_resignation(
+    directory: _Directory,
+    employee: Employee,
+    offboard_fields: dict[str, Any] | None,
+    changes: dict[str, Any],
+    warnings: list[str],
+) -> None:
+    """离职口径：禁用账号、失效 token、记录离职日期与交接人。"""
+    leave_date, handover_ids, handover_names, handover_name = _offboard_details(
+        offboard_fields
+    )
+    if employee.lifecycle_stage != STAGE_RESIGNED:
+        employee.lifecycle_stage = STAGE_RESIGNED
+        changes["lifecycle_stage"] = STAGE_RESIGNED
+    if leave_date is not None and employee.resigned_at != leave_date:
+        employee.resigned_at = leave_date
+        changes["resigned_at"] = leave_date.isoformat()
+    elif leave_date is None and employee.resigned_at is None:
+        warnings.append("resigned_without_leave_date")
+    if employee.employment_status != "exited":
+        employee.employment_status = "exited"
+        changes["employment_status"] = "exited"
+    if employee.account_status != "disabled":
+        employee.account_status = "disabled"
+        changes["account_status"] = "disabled"
+        employee.token_version = int(employee.token_version or 1) + 1
+        changes["tokenInvalidated"] = True
+    handover_employee = directory.resolve_manager(handover_ids, handover_names)
+    if handover_employee is not None and handover_employee.id != employee.id:
+        if employee.handover_to_employee_id != handover_employee.id:
+            employee.handover_to_employee_id = handover_employee.id
+            changes["handover_to_employee_id"] = handover_employee.id
+        if employee.handover_to_name != handover_employee.name:
+            employee.handover_to_name = handover_employee.name
+            changes["handover_to_name"] = handover_employee.name
+    elif handover_name and employee.handover_to_name != handover_name:
+        employee.handover_to_name = handover_name
+        changes["handover_to_name"] = handover_name
+
+
 # ─────────────────────────────────────────────────────────────────
 # 单行对齐
 # ─────────────────────────────────────────────────────────────────
@@ -452,36 +492,7 @@ def _apply_roster_row(
     status = status_text.strip()
 
     if status == ROSTER_STATUS_RESIGNED:
-        leave_date, handover_ids, handover_names, handover_name = _offboard_details(
-            offboard_fields
-        )
-        if employee.lifecycle_stage != STAGE_RESIGNED:
-            employee.lifecycle_stage = STAGE_RESIGNED
-            changes["lifecycle_stage"] = STAGE_RESIGNED
-        if leave_date is not None and employee.resigned_at != leave_date:
-            employee.resigned_at = leave_date
-            changes["resigned_at"] = leave_date.isoformat()
-        elif leave_date is None and employee.resigned_at is None:
-            warnings.append("resigned_without_leave_date")
-        if employee.employment_status != "exited":
-            employee.employment_status = "exited"
-            changes["employment_status"] = "exited"
-        if employee.account_status != "disabled":
-            employee.account_status = "disabled"
-            changes["account_status"] = "disabled"
-            employee.token_version = int(employee.token_version or 1) + 1
-            changes["tokenInvalidated"] = True
-        handover_employee = directory.resolve_manager(handover_ids, handover_names)
-        if handover_employee is not None and handover_employee.id != employee.id:
-            if employee.handover_to_employee_id != handover_employee.id:
-                employee.handover_to_employee_id = handover_employee.id
-                changes["handover_to_employee_id"] = handover_employee.id
-            if employee.handover_to_name != handover_employee.name:
-                employee.handover_to_name = handover_employee.name
-                changes["handover_to_name"] = handover_employee.name
-        elif handover_name and employee.handover_to_name != handover_name:
-            employee.handover_to_name = handover_name
-            changes["handover_to_name"] = handover_name
+        _apply_resignation(directory, employee, offboard_fields, changes, warnings)
     elif status in (ROSTER_STATUS_ACTIVE, ROSTER_STATUS_PROBATION):
         if employee.employment_status == "exited":
             # 再入职：恢复在职状态，但账号保持停用等 HR 人工启用
@@ -605,6 +616,8 @@ def reconcile_local_employees(
     directory = _Directory(db)
     unmatched: list[dict[str, Any]] = []
     changes_list: list[dict[str, Any]] = []
+    roster_open_ids: set[str] = set()
+    roster_names: set[str] = set()
     matched_count = 0
     updated_count = 0
     unchanged_count = 0
@@ -633,6 +646,9 @@ def reconcile_local_employees(
                 if mobile:
                     break
             status_text = _cell_text(fields.get("员工状态")) or _cell_text(fields.get("状态"))
+            roster_open_ids |= open_ids
+            if name:
+                roster_names.add(name)
 
             employee, matched_by = directory.match(
                 open_ids=open_ids, name=name, mobile=mobile, record_id=record_id
@@ -700,6 +716,62 @@ def reconcile_local_employees(
                         "employeeId": employee.id,
                         "name": employee.name,
                         "matchedBy": matched_by,
+                        "changes": changes,
+                    }
+                )
+            else:
+                unchanged_count += 1
+
+        # 已从《在职花名册》移除、只留在《离职表》里的员工：正常对账循环不会遍历到，
+        # 单独按离职表把本地档案改成离职（否则本地永远停留在 active，还会被推送）。
+        for record in offboard:
+            fields = record.get("fields") or {}
+            status_text = _cell_text(fields.get("员工状态")) or _cell_text(fields.get("状态"))
+            if status_text and status_text.strip() not in (ROSTER_STATUS_RESIGNED, "离职"):
+                continue
+            person_value = fields.get("人员") or fields.get("员工")
+            open_ids = person_ids(person_value)
+            name = person_name(person_value) or _cell_text(person_value) or _first_text(
+                fields, ("姓名", "员工姓名")
+            )
+            if not open_ids and not name:
+                continue
+            if (open_ids and open_ids & roster_open_ids) or (name and name in roster_names):
+                continue
+            mobile = ""
+            for key in _MOBILE_KEYS:
+                mobile = _normalize_mobile(fields.get(key))
+                if mobile:
+                    break
+            employee, matched_by = directory.match(
+                open_ids=open_ids, name=name, mobile=mobile, record_id=""
+            )
+            if employee is None:
+                continue
+            matched_count += 1
+            try:
+                changes: dict[str, Any] = {}
+                row_warnings: list[str] = []
+                if dry_run:
+                    _apply_resignation(directory, employee, fields, changes, row_warnings)
+                else:
+                    with db.begin_nested():
+                        _apply_resignation(directory, employee, fields, changes, row_warnings)
+            except Exception as exc:  # noqa: BLE001 - 单行失败不拖垮整批
+                error_count += 1
+                warnings.append(f"offboard_row_failed:{type(exc).__name__}")
+                continue
+            for warning in row_warnings:
+                if len(warnings) < 50:
+                    warnings.append(f"{employee.name or employee.id}:{warning}")
+            if changes:
+                updated_count += 1
+                changes_list.append(
+                    {
+                        "recordId": str(record.get("record_id") or record.get("id") or ""),
+                        "employeeId": employee.id,
+                        "name": employee.name,
+                        "matchedBy": f"offboard:{matched_by}",
                         "changes": changes,
                     }
                 )

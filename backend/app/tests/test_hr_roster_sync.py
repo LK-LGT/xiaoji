@@ -166,6 +166,58 @@ def test_resigned_roster_row_disables_local_employee(db):
     assert emp.roster_record_id == "rec1"
 
 
+def test_offboard_only_employee_removed_from_roster_is_marked_resigned(db):
+    """已从《在职花名册》移出、只保留在《离职表》里的员工也要同步为离职（2027-01-02 李夏冉）。"""
+    _org(db)
+    emp = Employee(
+        id="LOCAL_lixr",
+        name="李夏冉",
+        feishu_open_id="ou_lxr",
+        department_id="D_HR",
+        employment_status="active",
+        account_status="enabled",
+        token_version=1,
+    )
+    db.add(emp)
+    db.commit()
+    reader = FakeReader(
+        {
+            ROSTER_TABLE_ID: [],
+            OFFBOARD_TABLE_ID: [
+                {
+                    "record_id": "recOFF2",
+                    "fields": {
+                        "人员": "李夏冉",
+                        "员工状态": "已离职",
+                        "离职日期": MS_20261201,
+                    },
+                }
+            ],
+        }
+    )
+
+    dry = reconcile_local_employees(db, app_token="app", reader=reader, now=NOW, dry_run=True)
+    db.refresh(emp)
+    assert dry["matched"] == 1
+    assert emp.employment_status == "active"
+
+    result = reconcile_local_employees(db, app_token="app", reader=reader, now=NOW)
+    db.refresh(emp)
+    assert result["status"] == "ok"
+    assert result["matched"] == 1
+    assert result["updated"] == 1
+    assert result["changes"][0]["matchedBy"].startswith("offboard:")
+    assert emp.employment_status == "exited"
+    assert emp.lifecycle_stage == "resigned"
+    assert emp.resigned_at == date(2026, 12, 1)
+    assert emp.account_status == "disabled"
+    assert emp.token_version == 2
+
+    again = reconcile_local_employees(db, app_token="app", reader=reader, now=NOW)
+    assert again["updated"] == 0
+    assert again["unchanged"] == 1
+
+
 # ── 入职 / 调动 / 直属上级 / 试用期 ─────────────────────────────
 
 
