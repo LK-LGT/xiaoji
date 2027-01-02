@@ -22,3 +22,12 @@ test('考勤设置页支持部门/员工休息制度（含大小周）配置', (
   assert.match(viewSource, /saveAttendanceRestRule\(/)
   assert.match(viewSource, /deleteAttendanceRestRule\(/)
 })
+
+test('休息制度支持按岗位配置与无休/固定天数快捷选项', () => {
+  assert.match(apiSource, /scopeType: 'department' \| 'position' \| 'employee'/)
+  assert.match(viewSource, /<el-radio value="position">岗位<\/el-radio>/)
+  assert.match(viewSource, /选择岗位（员工档案里的岗位）/)
+  assert.match(viewSource, /positionOptions/)
+  assert.match(viewSource, /无休（0 天）/)
+  assert.match(viewSource, /员工 &gt; 岗位 &gt; 所在部门/)
+})

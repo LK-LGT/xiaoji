@@ -578,7 +578,9 @@ def collect_template_report(
     )
 
     config = load_settings(db)
-    rest_rule = resolve_rest_rule(db, employee.id, employee.department_id)
+    rest_rule = resolve_rest_rule(
+        db, employee.id, employee.department_id, getattr(employee, "position", None)
+    )
     daily_hours, shift_window = _shift_profile(
         records, default_hours=config.default_daily_hours
     )

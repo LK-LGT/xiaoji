@@ -843,7 +843,7 @@ export async function saveAttendanceRules(payload: {
 
 export interface AttendanceRestRule {
   id: number
-  scopeType: 'department' | 'employee'
+  scopeType: 'department' | 'position' | 'employee'
   scopeId: string
   scopeName: string
   restMode: 'weekly' | 'alternating' | 'schedule' | 'fixed'
@@ -883,7 +883,7 @@ export async function saveAttendanceSettings(payload: {
 }
 
 export async function saveAttendanceRestRule(payload: {
-  scopeType: 'department' | 'employee'
+  scopeType: 'department' | 'position' | 'employee'
   scopeId: string
   restMode: AttendanceRestRule['restMode']
   restWeekday: number

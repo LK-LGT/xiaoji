@@ -33,7 +33,7 @@ REST_MODE_SCHEDULE = "schedule"
 REST_MODE_FIXED = "fixed"
 REST_MODE_ALTERNATING = "alternating"
 REST_MODES = (REST_MODE_WEEKLY, REST_MODE_SCHEDULE, REST_MODE_FIXED)
-SCOPE_TYPES = ("department", "employee")
+SCOPE_TYPES = ("department", "position", "employee")
 DEFAULT_BIG_REST_WEEKDAYS = (5, 6)  # 大周默认周六+周日
 DEFAULT_SMALL_REST_WEEKDAYS = (6,)  # 小周默认周日
 DEFAULT_REST_WEEKDAY = 6  # 周日
@@ -257,7 +257,10 @@ def _rule_to_dict(row: AttendanceRestRule, names: dict[tuple[str, str], str]) ->
 def _scope_names(db: Session, rows: list[AttendanceRestRule]) -> dict[tuple[str, str], str]:
     dept_ids = {r.scope_id for r in rows if r.scope_type == "department"}
     emp_ids = {r.scope_id for r in rows if r.scope_type == "employee"}
+    pos_ids = {r.scope_id for r in rows if r.scope_type == "position"}
     names: dict[tuple[str, str], str] = {}
+    for pos in pos_ids:
+        names[("position", str(pos))] = str(pos)
     if dept_ids:
         for dept_id, name in db.execute(
             select(Department.id, Department.name).where(Department.id.in_(dept_ids))
@@ -290,13 +293,21 @@ def save_rest_rule(
 ) -> dict[str, Any]:
     scope_type = str(payload.get("scopeType") or "").strip()
     if scope_type not in SCOPE_TYPES:
-        raise AttendanceSettingError("适用范围只能是部门（department）或员工（employee）")
+        raise AttendanceSettingError(
+            "适用范围只能是部门（department）、岗位（position）或员工（employee）"
+        )
     scope_id = str(payload.get("scopeId") or "").strip()
     if not scope_id:
-        raise AttendanceSettingError("请选择部门或员工")
+        raise AttendanceSettingError("请选择部门、岗位或员工")
     if scope_type == "department":
         if db.get(Department, scope_id) is None:
             raise AttendanceSettingError("所选部门不存在")
+    elif scope_type == "position":
+        exists = db.scalar(
+            select(Employee.id).where(Employee.position == scope_id).limit(1)
+        )
+        if exists is None:
+            raise AttendanceSettingError("所选岗位不存在（请填员工档案里的岗位名称）")
     else:
         if db.get(Employee, scope_id) is None:
             raise AttendanceSettingError("所选员工不存在")
@@ -380,9 +391,12 @@ def delete_rest_rule(db: Session, rule_id: int, *, operator_id: str | None = Non
 
 
 def resolve_rest_rule(
-    db: Session, employee_id: str | None, department_id: str | None
+    db: Session,
+    employee_id: str | None,
+    department_id: str | None,
+    position: str | None = None,
 ) -> EffectiveRestRule:
-    """按 员工 > 部门（沿上级链就近）> 全局 解析现月休规则。"""
+    """按 员工 > 岗位 > 部门（沿上级链就近）> 全局 解析现月休规则。"""
     if employee_id:
         row = db.execute(
             select(AttendanceRestRule).where(
@@ -392,6 +406,16 @@ def resolve_rest_rule(
         ).scalar_one_or_none()
         if row is not None:
             return _effective_from_row(row, "employee")
+    pos = str(position or "").strip()
+    if pos:
+        row = db.execute(
+            select(AttendanceRestRule).where(
+                AttendanceRestRule.scope_type == "position",
+                AttendanceRestRule.scope_id == pos,
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            return _effective_from_row(row, "position")
     seen: set[str] = set()
     dept_id = str(department_id) if department_id else ""
     while dept_id and dept_id not in seen:

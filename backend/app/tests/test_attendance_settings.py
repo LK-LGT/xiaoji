@@ -225,3 +225,52 @@ def test_rest_rule_requires_anchor_for_alternating(db):
         aset.save_rest_rule(
             db, {"scopeType": "employee", "scopeId": employee.id, "restMode": "alternating"}
         )
+
+
+def test_rest_rule_position_scope_and_no_rest_fixed_zero(db):
+    """支持按「岗位」配置不同休息制度，以及无休（固定 0 天）；优先级 员工 > 岗位 > 部门。"""
+    _depts(db)
+    aset.save_rest_rule(
+        db,
+        {"scopeType": "department", "scopeId": "D_AI", "restMode": "weekly", "restWeekday": 6},
+    )
+    a = add_employee(db, id="E_P1", name="分拣甲", open_id="ou_p1")
+    a.department_id = "D_AI"
+    a.position = "仓库-分拣"
+    b = add_employee(db, id="E_P2", name="分拣乙", open_id="ou_p2")
+    b.department_id = "D_AI"
+    b.position = "仓库-分拣"
+    c = add_employee(db, id="E_P3", name="财务主管丙", open_id="ou_p3")
+    c.department_id = "D_AI"
+    c.position = "财务主管"
+    db.commit()
+
+    saved = aset.save_rest_rule(
+        db,
+        {"scopeType": "position", "scopeId": "仓库-分拣", "restMode": "fixed", "fixedRestDays": 1},
+    )
+    assert saved["scopeType"] == "position"
+    assert saved["scopeName"] == "仓库-分拣"
+    aset.save_rest_rule(
+        db,
+        {"scopeType": "employee", "scopeId": a.id, "restMode": "fixed", "fixedRestDays": 0},
+    )
+    aset.save_rest_rule(
+        db,
+        {"scopeType": "position", "scopeId": "财务主管", "restMode": "alternating",
+         "anchorDate": "2026-12-07", "anchorBig": True, "restWeekday": 6,
+         "bigRestWeekdays": [5, 6], "smallRestWeekdays": [6]},
+    )
+    db.commit()
+
+    ea = aset.resolve_rest_rule(db, a.id, a.department_id, a.position)
+    eb = aset.resolve_rest_rule(db, b.id, b.department_id, b.position)
+    ec = aset.resolve_rest_rule(db, c.id, c.department_id, c.position)
+    assert ea.source == "employee" and ea.rest_mode == "fixed" and ea.fixed_rest_days == 0
+    assert eb.source == "position" and eb.rest_mode == "fixed" and eb.fixed_rest_days == 1
+    assert ec.source == "position" and ec.rest_mode == "alternating"
+    # 岗位不存在时拒绝保存
+    with pytest.raises(aset.AttendanceSettingError):
+        aset.save_rest_rule(
+            db, {"scopeType": "position", "scopeId": "不存在岗位", "restMode": "fixed", "fixedRestDays": 1}
+        )

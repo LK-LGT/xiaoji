@@ -106,13 +106,13 @@
       <div class="section-header">
         <div>
           <h2>部门 / 个人休息制度（大小周等）</h2>
-          <p>某个部门或某位员工的休息制度和全局不一样时，在这里单独设置。优先级：员工 &gt; 所在部门（含上级部门）&gt; 上面的全局设置。</p>
+          <p>某个部门、岗位或某位员工的休息制度和全局不一样时，在这里单独设置（支持单休、大小周、固定休 1~4 天、无休等）。优先级：员工 &gt; 岗位 &gt; 所在部门（含上级部门）&gt; 上面的全局设置。</p>
         </div>
         <el-button type="primary" plain @click="openRuleDialog()">新增规则</el-button>
       </div>
       <el-table :data="saved?.restRules || []" empty-text="暂无单独规则，全部按全局设置计算">
         <el-table-column label="适用范围" width="100">
-          <template #default="{ row }">{{ row.scopeType === 'department' ? '部门' : '员工' }}</template>
+          <template #default="{ row }">{{ scopeTypeLabel(row.scopeType) }}</template>
         </el-table-column>
         <el-table-column prop="scopeName" label="对象" min-width="140" />
         <el-table-column label="休息制度" min-width="320">
@@ -148,6 +148,7 @@
           <el-form-item label="适用范围">
             <el-radio-group v-model="ruleForm.scopeType" @change="ruleForm.scopeId = ''">
               <el-radio value="department">部门</el-radio>
+              <el-radio value="position">岗位</el-radio>
               <el-radio value="employee">员工</el-radio>
             </el-radio-group>
           </el-form-item>
@@ -156,9 +157,14 @@
               <el-option v-for="dept in departments" :key="dept.id" :label="dept.name" :value="dept.id" />
             </el-select>
           </el-form-item>
+          <el-form-item v-else-if="ruleForm.scopeType === 'position'" label="选择岗位">
+            <el-select v-model="ruleForm.scopeId" filterable placeholder="选择岗位（员工档案里的岗位）" style="width: 100%">
+              <el-option v-for="pos in positionOptions" :key="pos.name" :label="`${pos.name}（${pos.count} 人）`" :value="pos.name" />
+            </el-select>
+          </el-form-item>
           <el-form-item v-else label="选择员工">
             <el-select v-model="ruleForm.scopeId" filterable placeholder="选择员工" style="width: 100%">
-              <el-option v-for="emp in employees" :key="emp.userId" :label="emp.realName" :value="String(emp.userId)" />
+              <el-option v-for="emp in employees" :key="emp.userId" :label="emp.position ? `${emp.realName}（${emp.position}）` : emp.realName" :value="String(emp.userId)" />
             </el-select>
           </el-form-item>
           <el-form-item label="休息制度">
@@ -175,7 +181,15 @@
             </el-select>
           </el-form-item>
           <el-form-item v-if="ruleForm.restMode === 'fixed'" label="每月固定应休天数">
-            <el-input-number v-model="ruleForm.fixedRestDays" :min="0" :max="31" :step="1" />
+            <div class="fixed-rest-presets">
+              <el-radio-group v-model="ruleForm.fixedRestDays" size="small">
+                <el-radio-button :value="0">无休（0 天）</el-radio-button>
+                <el-radio-button :value="1">1 天</el-radio-button>
+                <el-radio-button :value="2">2 天</el-radio-button>
+                <el-radio-button :value="4">4 天</el-radio-button>
+              </el-radio-group>
+              <el-input-number v-model="ruleForm.fixedRestDays" :min="0" :max="31" :step="1" />
+            </div>
           </el-form-item>
           <template v-if="ruleForm.restMode === 'alternating'">
             <el-form-item label="基准日期">
@@ -213,7 +227,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
@@ -247,12 +261,12 @@ const form = reactive<{
   noShiftDepartmentIds: [],
 })
 
-const employees = ref<Array<{ userId: string; realName: string }>>([])
+const employees = ref<Array<{ userId: string; realName: string; position?: string }>>([])
 const ruleDialogVisible = ref(false)
 const ruleSaving = ref(false)
 const ruleForm = reactive<{
   id?: number
-  scopeType: 'department' | 'employee'
+  scopeType: 'department' | 'position' | 'employee'
   scopeId: string
   restMode: AttendanceRestRule['restMode']
   restWeekday: number
@@ -286,6 +300,24 @@ function weekdayLabel(value: number) {
   return weekdayOptions.find((item) => item.value === value)?.label || String(value)
 }
 
+const positionOptions = computed(() => {
+  const counts = new Map<string, number>()
+  for (const emp of employees.value) {
+    const pos = String(emp.position || '').trim()
+    if (!pos) continue
+    counts.set(pos, (counts.get(pos) || 0) + 1)
+  }
+  return Array.from(counts.entries())
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'))
+})
+
+function scopeTypeLabel(scopeType: string) {
+  if (scopeType === 'department') return '部门'
+  if (scopeType === 'position') return '岗位'
+  return '员工'
+}
+
 function ruleSummary(rule: AttendanceRestRule) {
   if (rule.restMode === 'weekly') return `单休，每周休${weekdayLabel(rule.restWeekday)}`
   if (rule.restMode === 'alternating') {
@@ -294,6 +326,7 @@ function ruleSummary(rule: AttendanceRestRule) {
     return `大小周：大周休${big}，小周休${small}（基准 ${rule.anchorDate || '—'} 所在周为${rule.anchorBig ? '大周' : '小周'}）`
   }
   if (rule.restMode === 'schedule') return '按排班表休息日天数'
+  if (rule.fixedRestDays === 0) return '无休（每月固定应休 0 天）'
   return `每月固定应休 ${rule.fixedRestDays} 天`
 }
 
@@ -328,13 +361,13 @@ function openRuleDialog(rule?: AttendanceRestRule) {
   ruleDialogVisible.value = true
   if (!employees.value.length) {
     listEmployees(0, 500)
-      .then((res) => { employees.value = (res?.list ?? []) as Array<{ userId: string; realName: string }> })
+      .then((res) => { employees.value = (res?.list ?? []) as Array<{ userId: string; realName: string; position?: string }> })
       .catch(() => { employees.value = [] })
   }
 }
 
 async function saveRule() {
-  if (!ruleForm.scopeId) { ElMessage.warning('请选择部门或员工'); return }
+  if (!ruleForm.scopeId) { ElMessage.warning('请选择部门、岗位或员工'); return }
   if (ruleForm.restMode === 'alternating' && !ruleForm.anchorDate) {
     ElMessage.warning('大小周需要填写基准日期'); return
   }
@@ -433,5 +466,14 @@ onMounted(load)
 }
 .mb12 {
   margin-bottom: 12px;
+}
+</style>
+
+<style scoped>
+.fixed-rest-presets {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 </style>
