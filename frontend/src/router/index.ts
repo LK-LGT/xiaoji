@@ -119,6 +119,7 @@ import EnterpriseKnowledge from '@/views/system/EnterpriseKnowledge.vue'
 import FeishuSyncManagement from '@/views/system/FeishuSyncManagement.vue'
 import AttendanceSyncManagement from '@/views/system/AttendanceSyncManagement.vue'
 import AttendanceManagement from '@/views/system/AttendanceManagement.vue'
+import AttendanceSettings from '@/views/system/AttendanceSettings.vue'
 import HeadcountRequests from '@/views/system/HeadcountRequests.vue'
 import HrLedger from '@/views/system/HrLedger.vue'
 import HrAnalytics from '@/views/system/HrAnalytics.vue'
@@ -384,6 +385,8 @@ const router = createRouter({
     withAppShell('/system/attendance-sync', AttendanceSyncManagement, { permission: 'system:feishu-sync:manage' }),
     // ★ 2026-12-17：考勤管理独立板块 —— 仅人事部 / 系统管理员可访问
     withAppShell('/system/attendance-management', AttendanceManagement, { permission: 'system:attendance-management:view' }),
+    // ★ 2027-01-02：考勤设置（人事部管理员在工作台配置现月休/默认工时/免排班部门）
+    withAppShell('/system/attendance-settings', AttendanceSettings, { permission: 'system:attendance-management:view' }),
     // ★ 2026-12-21：增员需求（HR / 管理员审批端）
     withAppShell('/system/headcount-requests', HeadcountRequests, { permission: 'system:headcount-request:view' }),
     // ★ 2026-12-21：人事台账（飞书多维表格同步展示，仅 HR / 管理员）

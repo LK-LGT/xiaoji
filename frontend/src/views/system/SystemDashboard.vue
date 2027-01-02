@@ -168,6 +168,7 @@ const entries = [
   //    而且现在的权限是按**真实身份动态判定**的，不需要人工配角色。
   //    详见 `navigation/workspaces.ts` 里同一处的说明。
   { label: '部门功能板块', desc: '配置各部门可用的功能板块', path: '/system/department-modules' },
+  { label: '考勤设置', desc: '配置现月休口径、默认工时与免排班部门', path: '/system/attendance-settings' },
   { label: '工作日规则', desc: '维护日期填报口径', path: '/system/workday-rules' },
   { label: '审计日志', desc: '查询关键操作留痕', path: '/system/audits' },
   { label: '企业知识', desc: '查看发布依据与同步状态', path: '/system/knowledge' },

@@ -75,6 +75,7 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
         children: [
           // ★ 2026-12-17：考勤管理独立板块 —— 仅人事部 / 系统管理员可见
           { label: '考勤管理', path: '/system/attendance-management', icon: '◴', permission: 'system:attendance-management:view' },
+          { label: '考勤设置', path: '/system/attendance-settings', icon: '⚙', permission: 'system:attendance-management:view' },
           { label: '考勤同步', path: '/system/attendance-sync', icon: '◷', permission: 'system:feishu-sync:manage' },
           { label: '飞书同步', path: '/system/feishu-sync', icon: '⇄', permission: 'system:feishu-sync:manage' },
           { label: '工作日规则', path: '/system/workday-rules', icon: '▣', permission: 'system:workday:view' },

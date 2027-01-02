@@ -675,18 +675,27 @@ def no_shift_department_ids(db: Session) -> set[str]:
     """返回「无排班部门」ID 集合：环境变量名单中未命中任何启用规则绑定的部门（含下级）。"""
     from ..core.config import settings
     from .access_control import _department_descendants
+    from .attendance_settings import no_shift_override
 
-    names = {
-        part.strip()
-        for part in (settings.attendance_no_shift_departments or "").split(",")
-        if part.strip()
-    }
-    if not names:
-        return set()
     departments = list(db.execute(select(Department)).scalars())
     dept_by_id = {dept.id: dept for dept in departments}
-    root_ids = {dept.id for dept in departments if dept.name in names}
+    overridden, override_ids = no_shift_override(db)
+    if overridden:
+        # 工作台「考勤设置」配置了免排班部门（可为空列表 = 无免排班部门），优先于环境变量。
+        root_ids = {dept_id for dept_id in override_ids if dept_id in dept_by_id}
+        names: set[str] = set()
+    else:
+        names = {
+            part.strip()
+            for part in (settings.attendance_no_shift_departments or "").split(",")
+            if part.strip()
+        }
+        if not names:
+            return set()
+        root_ids = {dept.id for dept in departments if dept.name in names}
     if not root_ids:
+        if not names:
+            return set()
         logger.warning("考勤无排班部门配置未匹配到任何部门，本次按全部有排班处理")
         return set()
     expanded = set(root_ids) | set(_department_descendants(db, root_ids))

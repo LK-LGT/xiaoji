@@ -78,6 +78,7 @@ const SECTION_TITLES: Record<string, string> = {
   '/system/employee-transfers': '转正/调动',
   '/system/employee-offboarding': '离职管理',
   '/system/attendance-management': '考勤管理',
+  '/system/attendance-settings': '考勤设置',
   '/system/attendance-sync': '考勤同步',
   '/system/feishu-sync': '飞书同步',
   '/system/weekly-report-settings': '周报维度设置',

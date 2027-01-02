@@ -965,3 +965,43 @@ def update_attendance_rules(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     db.commit()
     return {"code": 0, "data": list_rules(db)}
+
+
+# ---------------------------------------------------------------------------
+# 考勤设置（人事部管理员在工作台直接配置，改完立即生效）
+# ---------------------------------------------------------------------------
+
+
+@router.get("/settings")
+def get_attendance_settings(
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """考勤记录模板/口径设置（现月休规则、默认工时、免排班部门）。"""
+    _require_management_permission(db, current_user)
+    from ...services.attendance_settings import serialize_settings
+
+    return {"code": 0, "data": serialize_settings(db)}
+
+
+@router.put("/settings")
+def update_attendance_settings(
+    payload: dict[str, Any],
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """保存考勤设置；校验失败返回 400，不落库。"""
+    _require_management_permission(db, current_user)
+    from ...services.attendance_settings import (
+        AttendanceSettingError,
+        save_settings,
+        serialize_settings,
+    )
+
+    try:
+        data = save_settings(db, payload, operator_id=current_user.id)
+    except AttendanceSettingError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    db.commit()
+    return {"code": 0, "data": serialize_settings(db, data)}

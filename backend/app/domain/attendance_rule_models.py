@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .models import Base, _now
@@ -50,3 +50,32 @@ class AttendanceRuleDepartment(Base):
     )
     leader_exempt: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+
+
+class AttendanceSetting(Base):
+    """【考勤记录模板/口径】人事部管理员可配置项（迁移 0066，2027-01-02）。
+
+    单行表（id='default'），未落库时全部回退代码默认/环境变量：
+    - ``rest_mode``：现月休计算方式 weekly（按周休日）/ schedule（按排班表）/ fixed（固定天数）；
+    - ``rest_weekday``：周休日（周一=0..周日=6），weekly 模式使用；
+    - ``fixed_rest_days``：固定应休天数，fixed 模式使用；
+    - ``default_daily_hours``：班次取不到时使用的默认日工时（小时）；
+    - ``no_shift_department_ids``：免排班部门 ID 列表；为空列表表示明确「无免排班部门」，
+      NULL 表示沿用环境变量 ``ATTENDANCE_NO_SHIFT_DEPARTMENTS``。
+    """
+
+    __tablename__ = "attendance_setting"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default="default")
+    rest_mode: Mapped[str] = mapped_column(String(16), default="weekly", nullable=False)
+    rest_weekday: Mapped[int] = mapped_column(Integer, default=6, nullable=False)
+    fixed_rest_days: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    default_daily_hours: Mapped[float] = mapped_column(Float, default=9.0, nullable=False)
+    no_shift_department_ids: Mapped[list[str] | None] = mapped_column(
+        JSON, nullable=True, default=None
+    )
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_now, onupdate=_now, nullable=False
+    )

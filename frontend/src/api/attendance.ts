@@ -840,3 +840,29 @@ export async function saveAttendanceRules(payload: {
     payload,
   )
 }
+
+export interface AttendanceSettings {
+  restMode: 'weekly' | 'schedule' | 'fixed'
+  restWeekday: number
+  fixedRestDays: number
+  defaultDailyHours: number
+  noShiftDepartmentIds: string[]
+  noShiftDepartmentNames: Record<string, string>
+  noShiftFromEnv: boolean
+  updatedBy: string | null
+  updatedAt: string | null
+}
+
+export async function fetchAttendanceSettings() {
+  return http.get<AttendanceSettings, AttendanceSettings>('/attendance/settings')
+}
+
+export async function saveAttendanceSettings(payload: {
+  restMode: AttendanceSettings['restMode']
+  restWeekday: number
+  fixedRestDays: number
+  defaultDailyHours: number
+  noShiftDepartmentIds: string[]
+}) {
+  return http.put<AttendanceSettings, AttendanceSettings>('/attendance/settings', payload)
+}

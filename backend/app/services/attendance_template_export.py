@@ -259,7 +259,9 @@ def _hours_between(start_epoch: int | None, end_epoch: int | None) -> float:
     return delta if delta > 0 else 0.0
 
 
-def _shift_profile(records: list[AttendanceRecord]) -> tuple[float, str]:
+def _shift_profile(
+    records: list[AttendanceRecord], *, default_hours: float = DEFAULT_DAILY_HOURS
+) -> tuple[float, str]:
     """返回 (日时长小时数, ``09:00-19:00`` 班次时段文案)。
 
     取打卡记录里飞书班次时段的众数；取不到时回退默认 9 小时、空文案。
@@ -279,11 +281,11 @@ def _shift_profile(records: list[AttendanceRecord]) -> tuple[float, str]:
         end_text = format_shift_time(record.check_out_shift_time) or ""
         windows.append((start_text, end_text))
     if not spans:
-        return DEFAULT_DAILY_HOURS, ""
+        return default_hours, ""
     hours = Counter(spans).most_common(1)[0][0]
     if hours >= 23.0:
         # 飞书「不设置班次」导出里常出现 00:00~23:59 的开放窗口，没有固定班次
-        return min(hours, DEFAULT_DAILY_HOURS), ""
+        return min(hours, default_hours), ""
     # 班次时段每天都不同（如 10:26→10:25→10:24）说明不是固定班次
     if len(set(windows)) > 1:
         return float(hours), ""
@@ -565,7 +567,12 @@ def collect_template_report(
         ):
             attended_dates.add(day)
 
-    daily_hours, shift_window = _shift_profile(records)
+    from .attendance_settings import load_settings
+
+    config = load_settings(db)
+    daily_hours, shift_window = _shift_profile(
+        records, default_hours=config.default_daily_hours
+    )
 
     def day_actual_hours(day: date) -> float:
         return sum(
@@ -645,12 +652,19 @@ def collect_template_report(
         and covered_days == month_days
     )
     if is_full_month:
-        rest_weekday = _weekly_rest_weekday(rest_dates)
-        scheduled_rest_count = sum(
-            1
-            for day in covered
-            if day.weekday() == rest_weekday and day not in holidays
-        )
+        # 现月休计算方式由人事部管理员在工作台「考勤设置」配置：
+        # weekly=按周休日（单休，当月有几个该星期几就休几天）/ schedule=按排班表 / fixed=固定天数
+        if config.rest_mode == "fixed":
+            scheduled_rest_count = max(0, min(covered_days, int(config.fixed_rest_days)))
+        elif config.rest_mode == "schedule":
+            scheduled_rest_count = len(rest_dates)
+        else:
+            rest_weekday = int(config.rest_weekday)
+            scheduled_rest_count = sum(
+                1
+                for day in covered
+                if day.weekday() == rest_weekday and day not in holidays
+            )
         # 应出勤 = 本月天数 − 现月休 − 节假日（人事工资表口径）
         expected_count = covered_days - scheduled_rest_count - holiday_count
     else:
