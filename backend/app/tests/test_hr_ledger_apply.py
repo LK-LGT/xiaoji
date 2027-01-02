@@ -336,3 +336,81 @@ def test_apply_route_dry_run_and_permissions(client, org, monkeypatch):
 
     forbidden = client.post(f"{BASE}/apply", headers=_headers("E_EMP"))
     assert forbidden.status_code == 403
+
+
+def test_resignation_when_removed_from_roster_updates_existing_offboard_and_local(db):
+    """HR 先把人从在职花名册移走（离职表已有行），审批通过后仍应补齐状态并联动本地。"""
+    db.add(
+        Employee(
+            id="E_W5",
+            name="王五",
+            feishu_open_id="ou_wangwu",
+            department_id="D_BIZ",
+            position="FDE",
+        )
+    )
+    db.commit()
+    reader = _reader(
+        **{
+            ROSTER_TABLE_ID: [],
+            OFFBOARD_TABLE_ID: [
+                {
+                    "record_id": "recOFF2",
+                    "fields": {"人员": "王五", "员工状态": "在职", "离职日期": TS_20261201},
+                }
+            ],
+            RESIGNATION_TABLE_ID: [_resignation_record("recR2", "王五", "ou_wangwu")],
+        }
+    )
+    result = apply_hr_ledger_changes(db, app_token="app", reader=reader, now=NOW)
+    assert result["status"] == "ok"
+    assert result["applied"] == 1
+    assert reader.creates == []
+    assert reader.updates == [
+        (OFFBOARD_TABLE_ID, "recOFF2", "", {"员工状态": "已离职"})
+    ]
+    log = db.execute(select(HrLedgerApplyLog)).scalar_one()
+    assert log.status == "applied"
+    assert log.summary["match"] == "offboard_name"
+    db.expire_all()
+    emp = db.get(Employee, "E_W5")
+    assert emp.lifecycle_stage == "resigned"
+    assert emp.employment_status == "exited"
+    assert emp.account_status == "disabled"
+    assert str(emp.resigned_at) == "2026-12-01"
+
+
+def test_resignation_missing_from_roster_and_offboard_creates_row_for_local_employee(db):
+    """花名册和离职表都没有，但本地有该员工：直接补建离职表行并联动本地。"""
+    db.add(Department(id="D_BIZ", name="AI技术部", active=True))
+    db.add(
+        Employee(
+            id="E_W6",
+            name="王六",
+            feishu_open_id="ou_wangliu",
+            department_id="D_BIZ",
+            position="FDE",
+        )
+    )
+    db.commit()
+    reader = _reader(
+        **{
+            ROSTER_TABLE_ID: [],
+            RESIGNATION_TABLE_ID: [_resignation_record("recR6", "王六", "ou_wangliu")],
+        }
+    )
+    result = apply_hr_ledger_changes(db, app_token="app", reader=reader, now=NOW)
+    assert result["status"] == "ok"
+    assert result["applied"] == 1
+    assert len(reader.creates) == 1
+    table_id, _record_id, fields = reader.creates[0]
+    assert table_id == OFFBOARD_TABLE_ID
+    assert fields["人员"] == "王六"
+    assert fields["员工状态"] == "已离职"
+    assert fields["离职日期"] == TS_20261201
+    assert fields["岗位"] == "FDE"
+    assert fields["所属部门"] == "AI技术部"
+    db.expire_all()
+    emp = db.get(Employee, "E_W6")
+    assert emp.lifecycle_stage == "resigned"
+    assert emp.account_status == "disabled"

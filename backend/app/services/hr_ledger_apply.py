@@ -29,9 +29,11 @@ from sqlalchemy.orm import Session
 
 from ..core.config import settings
 from ..core.observability import log_exception, safe_exception_text
-from ..domain.models import HrLedgerApplyLog
+from ..domain.models import Department, HrLedgerApplyLog
 from .employee_lifecycle import (
+    date_to_ms,
     ms_to_date,
+    resolve_local_employee,
     sync_local_regularized,
     sync_local_resigned,
 )
@@ -516,6 +518,35 @@ def apply_hr_ledger_changes(
             roster_record, match_mode = _find_roster_record(
                 roster, open_ids, applicant_name
             )
+            # 离职申请兜底：HR 可能已在飞书里把人从在职花名册移走/移到离职表，
+            # 此时不能因为「花名册找不到」就整单失败（2027-01-02 胡龙华案例）。
+            offboard_only = False  # 目标行已存在于员工离职表（花名册已无）
+            offboard_new = False  # 花名册与离职表都没有，但本地有该员工 → 直接补建离职表行
+            offboard_match_record: dict[str, Any] | None = None
+            local_emp = None
+            if roster_record is None and flow == FLOW_RESIGNATION:
+                offboard_match_record, offboard_match_mode = _find_roster_record(
+                    offboard, open_ids, applicant_name
+                )
+                if offboard_match_record is not None:
+                    roster_record = offboard_match_record
+                    match_mode = f"offboard_{offboard_match_mode}"
+                    offboard_only = True
+                else:
+                    local_emp, _local_mode = resolve_local_employee(
+                        db, open_ids=open_ids, name=applicant_name
+                    )
+                    if local_emp is not None:
+                        offboard_new = True
+                        roster_record = {
+                            "record_id": "",
+                            "fields": {
+                                "人员": local_emp.name,
+                                "员工状态": "在职",
+                                "岗位": local_emp.position or "",
+                            },
+                        }
+                        match_mode = "local_employee"
             if roster_record is None:
                 reason = (
                     "未在花名册找到申请人"
@@ -564,19 +595,55 @@ def apply_hr_ledger_changes(
                 continue
 
             roster_record_id = str(roster_record.get("record_id") or "")
-            roster_name = _roster_name(roster_record)
+            roster_name = _roster_name(roster_record) or applicant_name
             roster_fields = roster_record.get("fields") or {}
             plan = (
                 _plan_probation(fields, roster_record)
                 if flow == FLOW_PROBATION
                 else _plan_resignation(fields, roster_record)
             )
+            if flow == FLOW_RESIGNATION and offboard_only:
+                # 离职表里已有该人：把员工状态/离职日期补齐，不再重复创建
+                leave_date = plan.get("leave_date")
+                if leave_date is not None and _as_timestamp_ms(
+                    roster_fields.get("离职日期")
+                ) != leave_date:
+                    plan["updates"]["离职日期"] = leave_date
+                if not plan["updates"]:
+                    plan["outcome"] = "noop"
+            if flow == FLOW_RESIGNATION and offboard_new and local_emp is not None:
+                dept_name = ""
+                if local_emp.department_id:
+                    dept_name = str(
+                        db.execute(
+                            select(Department.name).where(
+                                Department.id == local_emp.department_id
+                            )
+                        ).scalar_one_or_none()
+                        or ""
+                    )
+                local_fields: dict[str, Any] = {
+                    "岗位": local_emp.position or "",
+                    "所属部门": dept_name,
+                }
+                if local_emp.joined_at is not None:
+                    local_fields["入职日期"] = date_to_ms(local_emp.joined_at)
+                plan["updates"] = {}
+                plan["outcome"] = "update"
 
             phase_failed = False
             offboard_entry: dict[str, Any] | None = None
             if flow == FLOW_RESIGNATION:
                 leave_date = plan.get("leave_date")
-                if not _offboard_record_exists(offboard, roster_name, leave_date):
+                if offboard_only:
+                    offboard_entry = None
+                elif offboard_new and local_emp is not None:
+                    offboard_entry = {
+                        "fields": _build_offboard_fields(
+                            local_fields, local_emp.name, leave_date
+                        )
+                    }
+                elif not _offboard_record_exists(offboard, roster_name, leave_date):
                     offboard_entry = {
                         "fields": _build_offboard_fields(
                             roster_fields, roster_name, leave_date
@@ -647,12 +714,13 @@ def apply_hr_ledger_changes(
                     else value
                     for key, value in updates.items()
                 }
+                target_table_id = OFFBOARD_TABLE_ID if offboard_only else ROSTER_TABLE_ID
                 if dry_run:
                     roster_fields.update(target_fields)
                 else:
                     try:
                         reader.update_bitable_record(
-                            app_token, ROSTER_TABLE_ID, roster_record_id, target_fields
+                            app_token, target_table_id, roster_record_id, target_fields
                         )
                         roster_fields.update(target_fields)
                     except Exception as exc:  # noqa: BLE001 - 记录失败供下轮重试
@@ -786,6 +854,8 @@ def apply_hr_ledger_changes(
                     "offboardCreated": offboard_record_id is not None,
                     "local": local_result,
                 }
+                if offboard_only:
+                    change["offboardUpdated"] = roster_record_id
             if offboard_record_id:
                 change["offboardRecordId"] = offboard_record_id
             summary["changes"].append(change)
@@ -813,6 +883,15 @@ def apply_hr_ledger_changes(
                     applied_at=run_now,
                     now=run_now,
                 )
+                if offboard_only or offboard_new:
+                    logger.info(
+                        "hr_ledger_apply 离职兜底 flow=%s record=%s match=%s offboardOnly=%s offboardNew=%s",
+                        flow,
+                        record_id,
+                        match_mode,
+                        offboard_only,
+                        offboard_new,
+                    )
                 logger.info(
                     "hr_ledger_apply applied flow=%s record=%s name=%s roster=%s "
                     "fields=%s offboard=%s match=%s dry_run=%s duration_ms=%s",
