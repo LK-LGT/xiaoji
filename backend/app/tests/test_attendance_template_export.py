@@ -684,3 +684,36 @@ def test_actual_rest_excludes_leave_and_flags_schedule_mismatch(db):
     assert sheet["AQ3"].value == "=AJ3+AK3-(AI3-AN3-AL3)"  # 2 + 0 − (7 − 4 − 1) = 0
     assert sheet["AT3"].value == "=AQ3+AR3-AS3"
     assert "排班与飞书不一致" in sheet["AU3"].value
+
+
+def test_current_month_rest_is_entitled_weekday_count_for_full_month(db):
+    """现月休 = 本月应休天数（单休按星期）：整月数当月周休日出现次数，不按排班休息班次数。"""
+    employee = add_employee(db, id="E_DEC", name="李凯", open_id="ou_dec")
+    employee.position = "FDE"
+    db.commit()
+    # 12 月排班只标了 3 天休息（6/25/31），其中 2 个周日 → 周休日为周日，12 月有 4 个周日
+    rest_days = {date(2026, 12, 6), date(2026, 12, 25), date(2026, 12, 31)}
+    for offset in range(31):
+        day = date(2026, 12, 1 + offset)
+        if day in rest_days:
+            _add_schedule(db, employee.id, day, is_workday=False)
+            _add_rest_day(db, employee.id, day)
+        else:
+            _add_schedule(db, employee.id, day, is_workday=True)
+            _add_normal_day(db, employee.id, day, check_in=(10, 0), check_out=(19, 0))
+    db.commit()
+    period = _period(db, employee, date(2026, 12, 1), date(2026, 12, 31))
+
+    report = bat.collect_template_report(db, period, employee_name="李凯")
+    # 应休 4 天（12 月有 4 个周日）；本周休了 3 天 → 余休 1 天
+    assert report.scheduled_rest_count == 4
+    assert report.expected_count == 27
+    assert report.actual_rest == 3
+    assert report.remaining_rest == 1
+
+    export = build_template_export(db, period, employee_name="李凯")
+    sheet = load_workbook(io.BytesIO(export.content))["考勤"]
+    assert sheet["AJ3"].value == 4
+    assert sheet["AO3"].value == "=AI3-AJ3-AK3"
+    assert sheet["AQ3"].value == "=AJ3+AK3-(AI3-AN3-AL3)"
+    assert sheet["AT3"].value == "=AQ3+AR3-AS3"

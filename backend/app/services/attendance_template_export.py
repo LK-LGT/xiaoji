@@ -15,7 +15,9 @@
 口径（对齐飞书原始导出口径）：
 - 日符号：正常 / 迟到 / 早退 → √；请假 → 假；免打卡 → 休；缺卡 → 缺；
   旷工 → ×；休息 → 休；未排班 / 待打卡 → 空；
-- 现月休 = 区间内飞书排班休息日（``employee_shift_day.is_workday=False``）；
+- 现月休 = 本月应休天数（单休按星期）：整月时取排班休息日里出现最多的星期几作为
+  周休日（没有排班时默认周日），统计当月该星期几出现几次（4 次或 5 次）；
+  非整月区间沿用排班休息日天数；
   没有排班数据时退化为「休息（免打卡）」打卡记录数；
 - 节假日 = 区间内生效的全局 HOLIDAY 规则（有排班 / 已同步排班 / 个人请假的
   日期按排班事实优先，不再算节假日）；
@@ -233,6 +235,17 @@ def template_export_filename(employee_name: str, year: int, month: int) -> str:
 # ---------------------------------------------------------------------------
 # 事实采集
 # ---------------------------------------------------------------------------
+
+
+def _weekly_rest_weekday(rest_dates: set[date]) -> int:
+    """单休的固定周休日：排班休息日里出现次数最多的星期几（周一=0..周日=6）。"""
+    counts = Counter(day.weekday() for day in rest_dates)
+    if not counts:
+        return 6
+    top = max(counts.values())
+    candidates = [weekday for weekday, count in counts.items() if count == top]
+    # 平票（排班调休打乱）时优先按周日
+    return 6 if 6 in candidates else min(candidates)
 
 
 def _has_punch(record: AttendanceRecord) -> bool:
@@ -620,9 +633,29 @@ def collect_template_report(
 
     covered_days = len(covered)
     attended_count = len(attended_dates)
-    scheduled_rest_count = len(rest_dates)
     holiday_count = len(holidays)
-    expected_count = len(expected_dates)
+    # 「现月休」= 本月应休几天（单休按星期来）：整月统计当月周休日出现次数；
+    # 排班表里调休/缺排班导致的休息班次数不等于应休，不能直接拿来填。
+    is_full_month = (
+        start.day == 1
+        and end.day == month_days
+        and start.year == year and end.year == year
+        and end.month == month
+        and len(month_dates) == month_days
+        and covered_days == month_days
+    )
+    if is_full_month:
+        rest_weekday = _weekly_rest_weekday(rest_dates)
+        scheduled_rest_count = sum(
+            1
+            for day in covered
+            if day.weekday() == rest_weekday and day not in holidays
+        )
+        # 应出勤 = 本月天数 − 现月休 − 节假日（人事工资表口径）
+        expected_count = covered_days - scheduled_rest_count - holiday_count
+    else:
+        scheduled_rest_count = len(rest_dates)
+        expected_count = len(expected_dates)
     # 实际休息 = 未出勤天数 − 请假（请假单列，不再冲减余休）
     leave_count = len(leave_dates)
     actual_rest = covered_days - attended_count - leave_count
