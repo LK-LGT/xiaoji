@@ -146,7 +146,7 @@ test('系统管理端菜单按业务分组收纳，不再大量平铺', () => {
     [
       ['工作台首页', '/system/dashboard', undefined],
       ['今日待办', '/system/todo', undefined],
-      ['统计分析', '', ['数据看板', '星座分布', '部门人数分布', '在职状态统计']],
+      ['统计分析', '', ['数据看板', '星座分布', '性格测试', '部门人数分布', '在职状态统计']],
       ['人事日历', '/system/hr-calendar', undefined],
       ['员工管理', '', ['员工花名册', '增员需求', '人事台账', '入职办理', '转正/调岗', '离职管理']],
       ['考勤与同步', '', ['考勤管理', '考勤设置', '考勤同步', '飞书同步', '工作日规则']],
@@ -164,6 +164,7 @@ test('系统管理端菜单按业务分组收纳，不再大量平铺', () => {
     '/system/todo',
     '/system/analytics/dashboard',
     '/system/analytics/constellations',
+    '/system/analytics/personality',
     '/system/analytics/departments',
     '/system/analytics/employment-status',
     '/system/hr-calendar',

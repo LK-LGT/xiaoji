@@ -58,6 +58,7 @@ const SECTION_TITLES: Record<string, string> = {
   '/system/todo': '今日待办',
   '/system/analytics/dashboard': '数据看板',
   '/system/analytics/constellations': '星座分布',
+  '/system/analytics/personality': '性格测试',
   '/system/analytics/departments': '部门人数分布',
   '/system/analytics/employment-status': '在职状态统计',
   '/system/hr-calendar': '人事日历',

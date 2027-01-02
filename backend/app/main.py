@@ -479,6 +479,15 @@ except Exception as e:
     traceback.print_exc()
 
 try:
+    from .routes.v1 import personality as personality_routes
+    app.include_router(personality_routes.router)
+    print("[APP] Personality router registered successfully")
+except Exception as e:
+    print(f"[APP] WARNING: Failed to register personality router: {e}")
+    import traceback
+    traceback.print_exc()
+
+try:
     from .routes.v1 import work_bitable as work_bitable_routes
     app.include_router(work_bitable_routes.router)
     print("[APP] Work bitable router registered successfully")
@@ -796,6 +805,12 @@ def _startup() -> None:
     except Exception:
         logging.getLogger(__name__).exception("启动转正提醒调度器失败")
     try:
+        # ★ 四色性格测试飞书推送 outbox 重试（2027-01-02）
+        from .services.personality_scheduler import start as start_personality_outbox
+        start_personality_outbox()
+    except Exception:
+        logging.getLogger(__name__).exception("启动性格测试 outbox 调度器失败")
+    try:
         # ★ 业务数据 → 新飞书多维表格（周报汇报 / 月度考勤核对 / 考勤异议，2026-12-26）
         from .services.work_bitable_scheduler import (
             start as start_work_bitable_scheduler,
@@ -935,6 +950,11 @@ def _shutdown() -> None:
         stop_hr_lifecycle_reminder_scheduler()
     except Exception:
         logging.getLogger(__name__).exception("停止转正提醒调度器失败")
+    try:
+        from .services.personality_scheduler import stop as stop_personality_outbox
+        stop_personality_outbox()
+    except Exception:
+        logging.getLogger(__name__).exception("停止性格测试 outbox 调度器失败")
     try:
         from .services.work_bitable_scheduler import (
             stop as stop_work_bitable_scheduler,

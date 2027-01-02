@@ -641,6 +641,22 @@ class Settings(BaseSettings):
     work_bitable_app_token: str = "OqpBboFoEalFlHsQvNucqHfhnVf"
     work_bitable_sync_interval_seconds: int = 600
 
+    # ─────────────────────────────────────────────────────────────
+    # ★ 四色性格测试（招聘版，2027-01-02 从独立服务并入）
+    #
+    # 对外 H5 入口 / 报告链接前缀（二维码里编码的地址），例如：
+    #   https://xiyoulab.top/perf/api/personality
+    # 留空时按当前请求地址推导（本地开发 / 测试用）。
+    # ─────────────────────────────────────────────────────────────
+    personality_public_base_url: str = ""
+    #: 飞书群自定义机器人 webhook（测评提交后推群卡片）
+    personality_feishu_webhook_url: str = ""
+    personality_feishu_webhook_secret: str = ""
+    #: 报告链接签名密钥；留空回退 auth_token_secret
+    personality_report_secret: str = ""
+    #: outbox 重试线程开关（测试进程由 conftest 关闭）
+    personality_outbox_enabled: bool = True
+
     @model_validator(mode="after")
     def _validate_auth_secret(self):
         """启动即校验认证密钥，避免弱密钥静默上线。"""

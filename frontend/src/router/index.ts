@@ -123,6 +123,7 @@ import AttendanceSettings from '@/views/system/AttendanceSettings.vue'
 import HeadcountRequests from '@/views/system/HeadcountRequests.vue'
 import HrLedger from '@/views/system/HrLedger.vue'
 import HrAnalytics from '@/views/system/HrAnalytics.vue'
+import PersonalityTest from '@/views/system/PersonalityTest.vue'
 import ApprovalCenter from '@/views/system/ApprovalCenter.vue'
 import TodayTodo from '@/views/system/TodayTodo.vue'
 import PerformanceManagement from '@/views/system/PerformanceManagement.vue'
@@ -312,6 +313,9 @@ const router = createRouter({
     }),
     withAppShell('/system/analytics/constellations', HrAnalytics, {
       permission: 'system:dashboard:view', analyticsView: 'constellations',
+    }),
+    withAppShell('/system/analytics/personality', PersonalityTest, {
+      permission: 'system:hr-ledger:view',
     }),
     withAppShell('/system/analytics/departments', HrAnalytics, {
       permission: 'system:dashboard:view', analyticsView: 'departments',

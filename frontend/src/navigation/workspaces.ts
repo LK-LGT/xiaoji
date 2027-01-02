@@ -54,6 +54,7 @@ export const WORKSPACES: readonly WorkspaceDefinition[] = [
         children: [
           { label: '数据看板', path: '/system/analytics/dashboard', icon: '◫', permission: 'system:dashboard:view' },
           { label: '星座分布', path: '/system/analytics/constellations', icon: '✦', permission: 'system:dashboard:view' },
+          { label: '性格测试', path: '/system/analytics/personality', icon: '◈', permission: 'system:hr-ledger:view' },
           { label: '部门人数分布', path: '/system/analytics/departments', icon: '▥', permission: 'system:dashboard:view' },
           { label: '在职状态统计', path: '/system/analytics/employment-status', icon: '◉', permission: 'system:dashboard:view' },
         ],
