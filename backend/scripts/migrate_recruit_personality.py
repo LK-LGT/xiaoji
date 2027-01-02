@@ -25,12 +25,20 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backend.app.core.db import get_sessionmaker  # noqa: E402
-from backend.app.domain.personality_models import (  # noqa: E402
-    PersonalityOutbox,
-    PersonalityPosition,
-    PersonalitySubmission,
-)
+try:  # 仓库根运行：backend.app.*；容器内 /app 运行：app.*
+    from backend.app.core.db import get_sessionmaker  # noqa: E402
+    from backend.app.domain.personality_models import (  # noqa: E402
+        PersonalityOutbox,
+        PersonalityPosition,
+        PersonalitySubmission,
+    )
+except ModuleNotFoundError:  # pragma: no cover - 容器部署路径
+    from app.core.db import get_sessionmaker  # noqa: E402
+    from app.domain.personality_models import (  # noqa: E402
+        PersonalityOutbox,
+        PersonalityPosition,
+        PersonalitySubmission,
+    )
 
 
 def _parse_dt(value: str | None) -> datetime | None:
