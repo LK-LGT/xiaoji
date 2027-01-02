@@ -16,14 +16,14 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..domain.attendance_rule_models import AttendanceSetting
-from ..domain.models import Department
+from ..domain.attendance_rule_models import AttendanceRestRule, AttendanceSetting
+from ..domain.models import Department, Employee
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,11 @@ SETTING_ID = "default"
 REST_MODE_WEEKLY = "weekly"
 REST_MODE_SCHEDULE = "schedule"
 REST_MODE_FIXED = "fixed"
+REST_MODE_ALTERNATING = "alternating"
 REST_MODES = (REST_MODE_WEEKLY, REST_MODE_SCHEDULE, REST_MODE_FIXED)
+SCOPE_TYPES = ("department", "employee")
+DEFAULT_BIG_REST_WEEKDAYS = (5, 6)  # 大周默认周六+周日
+DEFAULT_SMALL_REST_WEEKDAYS = (6,)  # 小周默认周日
 DEFAULT_REST_WEEKDAY = 6  # 周日
 DEFAULT_FIXED_REST_DAYS = 0
 DEFAULT_DAILY_HOURS = 9.0
@@ -117,6 +121,7 @@ def serialize_settings(db: Session, data: AttendanceSettingData | None = None) -
         "noShiftDepartmentIds": ids,
         "noShiftDepartmentNames": names,
         "noShiftFromEnv": from_env,
+        "restRules": list_rest_rules(db),
         "updatedBy": data.updated_by,
         "updatedAt": data.updated_at.isoformat() if data.updated_at else None,
     }
@@ -194,16 +199,290 @@ def save_settings(
     return _to_data(row)
 
 
+# ---------------------------------------------------------------------------
+# 部门 / 个人休息制度覆盖（大小周、单双休不同等）
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class EffectiveRestRule:
+    rest_mode: str = REST_MODE_WEEKLY
+    rest_weekday: int = DEFAULT_REST_WEEKDAY
+    fixed_rest_days: int = DEFAULT_FIXED_REST_DAYS
+    big_rest_weekdays: tuple[int, ...] = DEFAULT_BIG_REST_WEEKDAYS
+    small_rest_weekdays: tuple[int, ...] = DEFAULT_SMALL_REST_WEEKDAYS
+    anchor_date: date | None = None
+    anchor_big: bool = True
+    source: str = "global"
+
+
+def _weekdays(raw: Any, fallback: tuple[int, ...]) -> tuple[int, ...]:
+    if raw is None:
+        return fallback
+    out: list[int] = []
+    for item in raw if isinstance(raw, (list, tuple)) else []:
+        try:
+            value = int(item)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= value <= 6 and value not in out:
+            out.append(value)
+    return tuple(sorted(out)) or fallback
+
+
+def _rule_to_dict(row: AttendanceRestRule, names: dict[tuple[str, str], str]) -> dict[str, Any]:
+    anchor = row.anchor_date
+    return {
+        "id": row.id,
+        "scopeType": row.scope_type,
+        "scopeId": row.scope_id,
+        "scopeName": names.get((row.scope_type, row.scope_id), row.scope_id),
+        "restMode": row.rest_mode,
+        "restWeekday": row.rest_weekday if row.rest_weekday is not None else DEFAULT_REST_WEEKDAY,
+        "bigRestWeekdays": list(_weekdays(row.big_rest_weekdays, DEFAULT_BIG_REST_WEEKDAYS)),
+        "smallRestWeekdays": list(
+            _weekdays(
+                row.small_rest_weekdays,
+                (row.rest_weekday,) if row.rest_weekday is not None else DEFAULT_SMALL_REST_WEEKDAYS,
+            )
+        ),
+        "fixedRestDays": row.fixed_rest_days if row.fixed_rest_days is not None else 0,
+        "anchorDate": anchor.isoformat() if anchor else None,
+        "anchorBig": bool(row.anchor_big) if row.anchor_big is not None else True,
+        "updatedBy": row.updated_by,
+        "updatedAt": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def _scope_names(db: Session, rows: list[AttendanceRestRule]) -> dict[tuple[str, str], str]:
+    dept_ids = {r.scope_id for r in rows if r.scope_type == "department"}
+    emp_ids = {r.scope_id for r in rows if r.scope_type == "employee"}
+    names: dict[tuple[str, str], str] = {}
+    if dept_ids:
+        for dept_id, name in db.execute(
+            select(Department.id, Department.name).where(Department.id.in_(dept_ids))
+        ).all():
+            names[("department", str(dept_id))] = str(name or "")
+    if emp_ids:
+        for emp_id, name in db.execute(
+            select(Employee.id, Employee.name).where(Employee.id.in_(emp_ids))
+        ).all():
+            names[("employee", str(emp_id))] = str(name or "")
+    return names
+
+
+def list_rest_rules(db: Session) -> list[dict[str, Any]]:
+    rows = list(
+        db.execute(select(AttendanceRestRule).order_by(AttendanceRestRule.id)).scalars()
+    )
+    names = _scope_names(db, rows)
+    result = []
+    for row in rows:
+        item = _rule_to_dict(row, names)
+        item.pop("updatedBy", None)
+        item.pop("updatedAt", None)
+        result.append(item)
+    return result
+
+
+def save_rest_rule(
+    db: Session, payload: dict[str, Any], *, operator_id: str | None = None
+) -> dict[str, Any]:
+    scope_type = str(payload.get("scopeType") or "").strip()
+    if scope_type not in SCOPE_TYPES:
+        raise AttendanceSettingError("适用范围只能是部门（department）或员工（employee）")
+    scope_id = str(payload.get("scopeId") or "").strip()
+    if not scope_id:
+        raise AttendanceSettingError("请选择部门或员工")
+    if scope_type == "department":
+        if db.get(Department, scope_id) is None:
+            raise AttendanceSettingError("所选部门不存在")
+    else:
+        if db.get(Employee, scope_id) is None:
+            raise AttendanceSettingError("所选员工不存在")
+
+    rest_mode = str(payload.get("restMode") or "").strip()
+    if rest_mode not in (*REST_MODES, REST_MODE_ALTERNATING):
+        raise AttendanceSettingError("休息制度不合法，应为 weekly / alternating / schedule / fixed")
+    try:
+        rest_weekday = int(payload.get("restWeekday", DEFAULT_REST_WEEKDAY))
+    except (TypeError, ValueError) as exc:
+        raise AttendanceSettingError("周休日必须是 0~6 的整数（周一=0，周日=6）") from exc
+    if rest_weekday < 0 or rest_weekday > 6:
+        raise AttendanceSettingError("周休日必须是 0~6 的整数（周一=0，周日=6）")
+    big_days = _weekdays(payload.get("bigRestWeekdays"), DEFAULT_BIG_REST_WEEKDAYS)
+    small_days = _weekdays(
+        payload.get("smallRestWeekdays"), (rest_weekday,)
+    )
+    try:
+        fixed_days = int(payload.get("fixedRestDays", 0) or 0)
+    except (TypeError, ValueError) as exc:
+        raise AttendanceSettingError("固定应休天数必须是 0~31 的整数") from exc
+    if fixed_days < 0 or fixed_days > 31:
+        raise AttendanceSettingError("固定应休天数必须是 0~31 的整数")
+    anchor_raw = str(payload.get("anchorDate") or "").strip()
+    anchor: date | None = None
+    if anchor_raw:
+        try:
+            anchor = date.fromisoformat(anchor_raw)
+        except ValueError as exc:
+            raise AttendanceSettingError("大小周基准日期格式应为 YYYY-MM-DD") from exc
+    if rest_mode == REST_MODE_ALTERNATING and anchor is None:
+        raise AttendanceSettingError("大小周需要填写一个基准日期（该日期所在周是大周还是小周）")
+    anchor_big = bool(payload.get("anchorBig", True))
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    row = db.execute(
+        select(AttendanceRestRule).where(
+            AttendanceRestRule.scope_type == scope_type,
+            AttendanceRestRule.scope_id == scope_id,
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = AttendanceRestRule(
+            scope_type=scope_type, scope_id=scope_id, created_at=now
+        )
+        db.add(row)
+    row.rest_mode = rest_mode
+    row.rest_weekday = rest_weekday
+    row.big_rest_weekdays = list(big_days)
+    row.small_rest_weekdays = list(small_days)
+    row.fixed_rest_days = fixed_days
+    row.anchor_date = anchor
+    row.anchor_big = anchor_big
+    row.updated_by = operator_id
+    row.updated_at = now
+    db.flush()
+    logger.info(
+        "attendance rest rule saved scope_type=%s scope_id=%s rest_mode=%s operator=%s",
+        scope_type,
+        scope_id,
+        rest_mode,
+        operator_id or "-",
+    )
+    return _rule_to_dict(row, _scope_names(db, [row]))
+
+
+def delete_rest_rule(db: Session, rule_id: int, *, operator_id: str | None = None) -> bool:
+    row = db.get(AttendanceRestRule, rule_id)
+    if row is None:
+        return False
+    db.delete(row)
+    db.flush()
+    logger.info(
+        "attendance rest rule deleted id=%s scope_type=%s scope_id=%s operator=%s",
+        rule_id,
+        row.scope_type,
+        row.scope_id,
+        operator_id or "-",
+    )
+    return True
+
+
+def resolve_rest_rule(
+    db: Session, employee_id: str | None, department_id: str | None
+) -> EffectiveRestRule:
+    """按 员工 > 部门（沿上级链就近）> 全局 解析现月休规则。"""
+    if employee_id:
+        row = db.execute(
+            select(AttendanceRestRule).where(
+                AttendanceRestRule.scope_type == "employee",
+                AttendanceRestRule.scope_id == str(employee_id),
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            return _effective_from_row(row, "employee")
+    seen: set[str] = set()
+    dept_id = str(department_id) if department_id else ""
+    while dept_id and dept_id not in seen:
+        seen.add(dept_id)
+        row = db.execute(
+            select(AttendanceRestRule).where(
+                AttendanceRestRule.scope_type == "department",
+                AttendanceRestRule.scope_id == dept_id,
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            return _effective_from_row(row, "department")
+        parent = db.execute(
+            select(Department.parent_id).where(Department.id == dept_id)
+        ).scalar_one_or_none()
+        dept_id = str(parent) if parent else ""
+    data = load_settings(db)
+    return EffectiveRestRule(
+        rest_mode=data.rest_mode,
+        rest_weekday=data.rest_weekday,
+        fixed_rest_days=data.fixed_rest_days,
+        big_rest_weekdays=DEFAULT_BIG_REST_WEEKDAYS,
+        small_rest_weekdays=(data.rest_weekday,),
+        source="global",
+    )
+
+
+def _effective_from_row(row: AttendanceRestRule, source: str) -> EffectiveRestRule:
+    rest_weekday = row.rest_weekday if row.rest_weekday is not None else DEFAULT_REST_WEEKDAY
+    return EffectiveRestRule(
+        rest_mode=row.rest_mode,
+        rest_weekday=rest_weekday,
+        fixed_rest_days=row.fixed_rest_days if row.fixed_rest_days is not None else 0,
+        big_rest_weekdays=_weekdays(row.big_rest_weekdays, DEFAULT_BIG_REST_WEEKDAYS),
+        small_rest_weekdays=_weekdays(row.small_rest_weekdays, (rest_weekday,)),
+        anchor_date=row.anchor_date,
+        anchor_big=bool(row.anchor_big) if row.anchor_big is not None else True,
+        source=source,
+    )
+
+
+def count_full_month_rest_days(
+    rule: EffectiveRestRule,
+    dates: list[date],
+    holidays: set[date],
+    *,
+    schedule_rest_days: int,
+    total_days: int,
+) -> int:
+    """整月「现月休」：按规则数应休日（节假日不计入应休）。"""
+    if rule.rest_mode == REST_MODE_FIXED:
+        return max(0, min(total_days, int(rule.fixed_rest_days)))
+    if rule.rest_mode == REST_MODE_SCHEDULE:
+        return int(schedule_rest_days)
+    if rule.rest_mode == REST_MODE_ALTERNATING and rule.anchor_date is not None:
+        anchor_monday = rule.anchor_date - timedelta(days=rule.anchor_date.weekday())
+        count = 0
+        for day in dates:
+            if day in holidays:
+                continue
+            monday = day - timedelta(days=day.weekday())
+            week_diff = (monday - anchor_monday).days // 7
+            is_big = (week_diff % 2 == 0) == rule.anchor_big
+            weekdays = rule.big_rest_weekdays if is_big else rule.small_rest_weekdays
+            if day.weekday() in weekdays:
+                count += 1
+        return count
+    return sum(
+        1
+        for day in dates
+        if day.weekday() == rule.rest_weekday and day not in holidays
+    )
+
+
 __all__ = [
     "AttendanceSettingData",
     "AttendanceSettingError",
     "DEFAULT_SETTINGS",
+    "REST_MODE_ALTERNATING",
     "REST_MODE_FIXED",
     "REST_MODE_SCHEDULE",
     "REST_MODE_WEEKLY",
     "REST_MODES",
+    "EffectiveRestRule",
+    "count_full_month_rest_days",
+    "delete_rest_rule",
+    "list_rest_rules",
     "load_settings",
     "no_shift_override",
+    "resolve_rest_rule",
+    "save_rest_rule",
     "save_settings",
     "serialize_settings",
 ]

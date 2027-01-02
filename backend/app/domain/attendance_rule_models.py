@@ -9,10 +9,20 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .models import Base, _now
@@ -74,6 +84,40 @@ class AttendanceSetting(Base):
     no_shift_department_ids: Mapped[list[str] | None] = mapped_column(
         JSON, nullable=True, default=None
     )
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_now, onupdate=_now, nullable=False
+    )
+
+
+class AttendanceRestRule(Base):
+    """【部门/个人休息制度】覆盖全局现月休口径（迁移 0067，2027-01-02）。
+
+    优先级：员工 > 所在部门（沿上级部门链就近）> 全局 ``attendance_setting``。
+    用于处理「同一部门里某人大小周 / 某人单双休不同」这类情况：
+    - ``rest_mode = weekly``：每周固定周休日 ``rest_weekday``（单休）；
+    - ``rest_mode = alternating``：大小周，按 ``anchor_date`` 所在周为基准交替，
+      大周休 ``big_rest_weekdays``（默认周六+周日），小周休 ``small_rest_weekdays``（默认周日）；
+    - ``rest_mode = schedule``：按飞书排班表实际休息日；
+    - ``rest_mode = fixed``：每月固定 ``fixed_rest_days`` 天。
+    """
+
+    __tablename__ = "attendance_rest_rule"
+    __table_args__ = (
+        UniqueConstraint("scope_type", "scope_id", name="uq_attendance_rest_rule_scope"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    scope_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    rest_mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    rest_weekday: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    big_rest_weekdays: Mapped[list[int] | None] = mapped_column(JSON, nullable=True)
+    small_rest_weekdays: Mapped[list[int] | None] = mapped_column(JSON, nullable=True)
+    fixed_rest_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    anchor_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    anchor_big: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

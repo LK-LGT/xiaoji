@@ -1005,3 +1005,42 @@ def update_attendance_settings(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     db.commit()
     return {"code": 0, "data": serialize_settings(db, data)}
+
+
+@router.post("/settings/rest-rules")
+def upsert_attendance_rest_rule(
+    payload: dict[str, Any],
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """新增/更新部门或个人的休息制度（大小周、单双休不同等）。"""
+    _require_management_permission(db, current_user)
+    from ...services.attendance_settings import (
+        AttendanceSettingError,
+        save_rest_rule,
+        serialize_settings,
+    )
+
+    try:
+        save_rest_rule(db, payload, operator_id=current_user.id)
+    except AttendanceSettingError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    db.commit()
+    return {"code": 0, "data": serialize_settings(db)}
+
+
+@router.delete("/settings/rest-rules/{rule_id}")
+def delete_attendance_rest_rule(
+    rule_id: int,
+    current_user: Employee = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """删除部门/个人的休息制度覆盖，回退到上级规则。"""
+    _require_management_permission(db, current_user)
+    from ...services.attendance_settings import delete_rest_rule, serialize_settings
+
+    if not delete_rest_rule(db, rule_id, operator_id=current_user.id):
+        raise HTTPException(status_code=404, detail="规则不存在")
+    db.commit()
+    return {"code": 0, "data": serialize_settings(db)}

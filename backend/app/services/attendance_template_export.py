@@ -567,9 +567,14 @@ def collect_template_report(
         ):
             attended_dates.add(day)
 
-    from .attendance_settings import load_settings
+    from .attendance_settings import (
+        count_full_month_rest_days,
+        load_settings,
+        resolve_rest_rule,
+    )
 
     config = load_settings(db)
+    rest_rule = resolve_rest_rule(db, employee.id, employee.department_id)
     daily_hours, shift_window = _shift_profile(
         records, default_hours=config.default_daily_hours
     )
@@ -652,19 +657,15 @@ def collect_template_report(
         and covered_days == month_days
     )
     if is_full_month:
-        # 现月休计算方式由人事部管理员在工作台「考勤设置」配置：
-        # weekly=按周休日（单休，当月有几个该星期几就休几天）/ schedule=按排班表 / fixed=固定天数
-        if config.rest_mode == "fixed":
-            scheduled_rest_count = max(0, min(covered_days, int(config.fixed_rest_days)))
-        elif config.rest_mode == "schedule":
-            scheduled_rest_count = len(rest_dates)
-        else:
-            rest_weekday = int(config.rest_weekday)
-            scheduled_rest_count = sum(
-                1
-                for day in covered
-                if day.weekday() == rest_weekday and day not in holidays
-            )
+        # 现月休计算方式由人事部管理员在工作台「考勤设置」配置；员工/部门可单独覆盖（大小周等）：
+        # weekly=按周休日（单休）/ alternating=大小周 / schedule=按排班表 / fixed=固定天数
+        scheduled_rest_count = count_full_month_rest_days(
+            rest_rule,
+            covered,
+            holidays,
+            schedule_rest_days=len(rest_dates),
+            total_days=covered_days,
+        )
         # 应出勤 = 本月天数 − 现月休 − 节假日（人事工资表口径）
         expected_count = covered_days - scheduled_rest_count - holiday_count
     else:

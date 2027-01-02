@@ -148,3 +148,80 @@ def test_default_daily_hours_setting_applies_when_no_shift_window(db):
     report = bat.collect_template_report(db, period, employee_name="小王")
     assert report.daily_hours == 8.0
     assert report.in_shift_hours == 16.0
+
+
+def test_employee_alternating_big_small_week_override(db):
+    """员工个人大小周：大周休周六+周日，小周休周日，按基准周交替。"""
+    _depts(db)
+    employee = _seed_full_december(db)
+    employee.department_id = "D_AI"
+    db.commit()
+    # 2026-12-07 所在周（12-07~12-13）为大周：大周 12/12,12/13；小周 12/06、12/20；
+    # 12/21~12/27 大周 12/26,12/27；12/28~01/03 大周但周末不在 12 月 → 合计 6 天
+    aset.save_rest_rule(
+        db,
+        {
+            "scopeType": "employee",
+            "scopeId": employee.id,
+            "restMode": "alternating",
+            "bigRestWeekdays": [5, 6],
+            "smallRestWeekdays": [6],
+            "anchorDate": "2026-12-07",
+            "anchorBig": True,
+        },
+    )
+    db.commit()
+    period = apn.build_employee_period(
+        db, employee, date(2026, 12, 1), date(2026, 12, 31), no_shift=False
+    )
+    report = bat.collect_template_report(db, period, employee_name="李凯")
+    assert report.scheduled_rest_count == 6
+    assert report.expected_count == 25
+
+
+def test_rest_rule_priority_employee_over_department_over_global(db):
+    _depts(db)
+    aset.save_rest_rule(
+        db,
+        {"scopeType": "department", "scopeId": "D_AI", "restMode": "weekly", "restWeekday": 0},
+    )
+    db.commit()
+    e1 = add_employee(db, id="E_R1", name="甲", open_id="ou_r1")
+    e1.department_id = "D_AI"
+    e2 = add_employee(db, id="E_R2", name="乙", open_id="ou_r2")
+    e2.department_id = "D_AI"
+    db.commit()
+    aset.save_rest_rule(
+        db, {"scopeType": "employee", "scopeId": e1.id, "restMode": "fixed", "fixedRestDays": 8}
+    )
+    db.commit()
+
+    r1 = aset.resolve_rest_rule(db, e1.id, e1.department_id)
+    r2 = aset.resolve_rest_rule(db, e2.id, e2.department_id)
+    assert r1.source == "employee"
+    assert r1.rest_mode == "fixed" and r1.fixed_rest_days == 8
+    assert r2.source == "department"
+    # 2026-12 有 4 个周一 → 部门规则按周一单休 = 4 天
+    from backend.app.services.attendance_settings import count_full_month_rest_days
+
+    days = [date(2026, 12, 1) + __import__("datetime").timedelta(days=i) for i in range(31)]
+    assert count_full_month_rest_days(r2, days, set(), schedule_rest_days=0, total_days=31) == 4
+    assert count_full_month_rest_days(r1, days, set(), schedule_rest_days=0, total_days=31) == 8
+
+    rules = aset.list_rest_rules(db)
+    assert len(rules) == 2
+    dept_rule = next(item for item in rules if item["scopeType"] == "department")
+    assert aset.delete_rest_rule(db, dept_rule["id"]) is True
+    db.commit()
+    r2 = aset.resolve_rest_rule(db, e2.id, e2.department_id)
+    assert r2.source == "global"
+
+
+def test_rest_rule_requires_anchor_for_alternating(db):
+    _depts(db)
+    employee = add_employee(db, id="E_R3", name="丙", open_id="ou_r3")
+    db.commit()
+    with pytest.raises(aset.AttendanceSettingError):
+        aset.save_rest_rule(
+            db, {"scopeType": "employee", "scopeId": employee.id, "restMode": "alternating"}
+        )

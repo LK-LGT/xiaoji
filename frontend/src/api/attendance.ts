@@ -841,6 +841,20 @@ export async function saveAttendanceRules(payload: {
   )
 }
 
+export interface AttendanceRestRule {
+  id: number
+  scopeType: 'department' | 'employee'
+  scopeId: string
+  scopeName: string
+  restMode: 'weekly' | 'alternating' | 'schedule' | 'fixed'
+  restWeekday: number
+  bigRestWeekdays: number[]
+  smallRestWeekdays: number[]
+  fixedRestDays: number
+  anchorDate: string | null
+  anchorBig: boolean
+}
+
 export interface AttendanceSettings {
   restMode: 'weekly' | 'schedule' | 'fixed'
   restWeekday: number
@@ -849,6 +863,7 @@ export interface AttendanceSettings {
   noShiftDepartmentIds: string[]
   noShiftDepartmentNames: Record<string, string>
   noShiftFromEnv: boolean
+  restRules: AttendanceRestRule[]
   updatedBy: string | null
   updatedAt: string | null
 }
@@ -865,4 +880,22 @@ export async function saveAttendanceSettings(payload: {
   noShiftDepartmentIds: string[]
 }) {
   return http.put<AttendanceSettings, AttendanceSettings>('/attendance/settings', payload)
+}
+
+export async function saveAttendanceRestRule(payload: {
+  scopeType: 'department' | 'employee'
+  scopeId: string
+  restMode: AttendanceRestRule['restMode']
+  restWeekday: number
+  bigRestWeekdays: number[]
+  smallRestWeekdays: number[]
+  fixedRestDays: number
+  anchorDate: string
+  anchorBig: boolean
+}) {
+  return http.post<AttendanceSettings, AttendanceSettings>('/attendance/settings/rest-rules', payload)
+}
+
+export async function deleteAttendanceRestRule(ruleId: number) {
+  return http.delete<AttendanceSettings, AttendanceSettings>(`/attendance/settings/rest-rules/${ruleId}`)
 }
