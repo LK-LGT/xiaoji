@@ -30,6 +30,9 @@ test('性格测试页面接入工作台：星座分布下方入口 + 管理接�
   assert.match(viewSource, /导出 CSV/)
   assert.match(viewSource, /重试推送/)
   assert.match(viewSource, /openReport/)
+  assert.match(viewSource, /el-drawer/)
+  assert.match(viewSource, /<iframe :src="reportUrl"/)
+  assert.doesNotMatch(viewSource, /window\.open/)
 
   assert.match(routerSource, /withAppShell\('\/system\/analytics\/personality', PersonalityTest/)
   assert.match(

@@ -117,6 +117,18 @@
         />
       </div>
     </el-card>
+
+    <el-drawer
+      v-model="reportDrawerVisible"
+      :title="reportTitle"
+      size="52%"
+      destroy-on-close
+      class="report-drawer"
+    >
+      <div v-if="reportUrl" class="report-frame-wrap">
+        <iframe :src="reportUrl" class="report-frame" title="性格测评报告" />
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -140,6 +152,9 @@ const loading = ref(false)
 const saving = ref(false)
 const exporting = ref(false)
 const errorMessage = ref('')
+const reportDrawerVisible = ref(false)
+const reportUrl = ref('')
+const reportTitle = ref('性格测评报告')
 
 const positions = ref<PersonalityPositionItem[]>([])
 const general = ref({ code: '__general__', name: '通用测评', entry_url: '' })
@@ -243,7 +258,10 @@ async function handleToggle(pos: PersonalityPositionItem) {
 }
 
 function openReport(row: PersonalitySubmissionRow) {
-  if (row.report_url) window.open(row.report_url, '_blank', 'noopener')
+  if (!row.report_url) return
+  reportUrl.value = row.report_url
+  reportTitle.value = `性格测评报告 · ${row.name} · ${row.position_name}`
+  reportDrawerVisible.value = true
 }
 
 async function handleRetry(row: PersonalitySubmissionRow) {
@@ -324,4 +342,6 @@ onMounted(() => {
 .pos-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .err-mark { display: inline-block; margin-left: 4px; color: #b42318; font-weight: 600; cursor: help; }
 .pager { display: flex; justify-content: flex-end; margin-top: 12px; }
+.report-frame-wrap { height: 100%; min-height: 70vh; }
+.report-frame { width: 100%; height: 100%; min-height: 70vh; border: 0; display: block; }
 </style>
