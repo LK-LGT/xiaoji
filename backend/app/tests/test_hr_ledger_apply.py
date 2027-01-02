@@ -17,6 +17,7 @@ from backend.app.domain.models import (
     Employee,
     HrDepartmentConfig,
     HrLedgerApplyLog,
+    HrLedgerRecord,
     SystemAdmin,
 )
 from backend.app.main import app
@@ -349,6 +350,14 @@ def test_resignation_when_removed_from_roster_updates_existing_offboard_and_loca
             position="FDE",
         )
     )
+    db.add(
+        HrLedgerRecord(
+            table_id=OFFBOARD_TABLE_ID,
+            record_id="recOFF2",
+            sort_index=0,
+            data={"人员": "王五", "员工状态": "在职", "离职日期": "2026-12-01"},
+        )
+    )
     db.commit()
     reader = _reader(
         **{
@@ -378,6 +387,14 @@ def test_resignation_when_removed_from_roster_updates_existing_offboard_and_loca
     assert emp.employment_status == "exited"
     assert emp.account_status == "disabled"
     assert str(emp.resigned_at) == "2026-12-01"
+    cached = db.execute(
+        select(HrLedgerRecord).where(
+            HrLedgerRecord.table_id == OFFBOARD_TABLE_ID,
+            HrLedgerRecord.record_id == "recOFF2",
+        )
+    ).scalar_one()
+    assert cached.data["员工状态"] == "已离职"
+    assert cached.data["离职日期"] == "2026-12-01"
 
 
 def test_resignation_missing_from_roster_and_offboard_creates_row_for_local_employee(db):
@@ -410,6 +427,15 @@ def test_resignation_missing_from_roster_and_offboard_creates_row_for_local_empl
     assert fields["离职日期"] == TS_20261201
     assert fields["岗位"] == "FDE"
     assert fields["所属部门"] == "AI技术部"
+    cached = db.execute(
+        select(HrLedgerRecord).where(
+            HrLedgerRecord.table_id == OFFBOARD_TABLE_ID,
+            HrLedgerRecord.record_id == "recNEW1",
+        )
+    ).scalar_one()
+    assert cached.data["人员"] == "王六"
+    assert cached.data["员工状态"] == "已离职"
+    assert cached.data["离职日期"].startswith("2026-12-01")
     db.expire_all()
     emp = db.get(Employee, "E_W6")
     assert emp.lifecycle_stage == "resigned"

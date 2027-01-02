@@ -24,12 +24,12 @@ import time
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
 from ..core.observability import log_exception, safe_exception_text
-from ..domain.models import Department, HrLedgerApplyLog
+from ..domain.models import Department, HrLedgerApplyLog, HrLedgerRecord, HrLedgerTable
 from .employee_lifecycle import (
     date_to_ms,
     ms_to_date,
@@ -37,7 +37,7 @@ from .employee_lifecycle import (
     sync_local_regularized,
     sync_local_resigned,
 )
-from .hr_ledger_sync import build_reader_from_settings
+from .hr_ledger_sync import build_reader_from_settings, normalize_record
 from .weekly_report_reminder import local_now
 
 logger = logging.getLogger(__name__)
@@ -446,6 +446,49 @@ def _persist_log(
     db.commit()
 
 
+def _refresh_ledger_cache(
+    db: Session,
+    table_id: str,
+    record_id: str,
+    raw_fields: dict[str, Any],
+    *,
+    create: bool = False,
+) -> None:
+    """回写飞书后同步刷新本地人事台账缓存，工作台「离职管理/花名册」无需等下次整表同步。"""
+    if not record_id or record_id == "(dry-run)":
+        return
+    normalized = normalize_record(raw_fields)
+    row = db.execute(
+        select(HrLedgerRecord).where(
+            HrLedgerRecord.table_id == table_id,
+            HrLedgerRecord.record_id == record_id,
+        )
+    ).scalar_one_or_none()
+    if row is not None:
+        data = dict(row.data or {})
+        data.update(normalized)
+        row.data = data
+        return
+    if not create:
+        return
+    max_index = db.execute(
+        select(func.max(HrLedgerRecord.sort_index)).where(
+            HrLedgerRecord.table_id == table_id
+        )
+    ).scalar()
+    db.add(
+        HrLedgerRecord(
+            table_id=table_id,
+            record_id=record_id,
+            sort_index=int(max_index or 0) + 1,
+            data=normalized,
+        )
+    )
+    table = db.get(HrLedgerTable, table_id)
+    if table is not None:
+        table.record_count = int(table.record_count or 0) + 1
+
+
 def apply_hr_ledger_changes(
     db: Session,
     *,
@@ -723,6 +766,9 @@ def apply_hr_ledger_changes(
                             app_token, target_table_id, roster_record_id, target_fields
                         )
                         roster_fields.update(target_fields)
+                        _refresh_ledger_cache(
+                            db, target_table_id, roster_record_id, target_fields
+                        )
                     except Exception as exc:  # noqa: BLE001 - 记录失败供下轮重试
                         phase_failed = True
                         error_text = safe_exception_text(exc)[:500]
@@ -781,6 +827,13 @@ def apply_hr_ledger_changes(
                                 "record_id": offboard_record_id or "(unknown)",
                                 "fields": offboard_entry["fields"],
                             }
+                        )
+                        _refresh_ledger_cache(
+                            db,
+                            OFFBOARD_TABLE_ID,
+                            offboard_record_id or "",
+                            offboard_entry["fields"],
+                            create=True,
                         )
                     except Exception as exc:  # noqa: BLE001 - 花名册已改，下轮只补离职表
                         phase_failed = True
