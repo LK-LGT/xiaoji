@@ -554,12 +554,29 @@ def parse_period_from_path(path: str, *, default_year: int = 0) -> tuple[int, in
 
     if not month:
         return (0, 0, 0)
-    if not year:
-        year = default_year or time.localtime().tm_year
     if not day:
         # 只有月份 —— 用当月最后一天？**不**，用 1 号更安全：
         # 归到「当月」这个粒度上，不假装是某一天。
         day = 1
+    if not year:
+        explicit_year = bool(default_year)
+        year = default_year or time.localtime().tm_year
+        if not explicit_year:
+            # ⚠️ 跨年回归（2027-01-02 实测）：网盘目录只有 ``12月/12.31``，
+            #   没有年份。若一律补当前年（2027），上年 12 月的成片会被
+            #   记成 2027-12-31（未来日期）。⇒ 补当前年得到未来日期时
+            #   回退一年，视为上一年度。
+            try:
+                candidate = date(year, month, day)
+            except ValueError:
+                candidate = None
+            if candidate is not None and candidate > date.today():
+                try:
+                    date(year - 1, month, day)
+                except ValueError:
+                    pass
+                else:
+                    year -= 1
     return (year, month, day)
 
 

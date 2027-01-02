@@ -389,6 +389,22 @@ def test_parse_period_from_path_month_only():
     assert (year, month, day) == (2026, 11, 1)
 
 
+def test_parse_period_from_path_rolls_back_year_for_future_month():
+    """跨年：当前 1 月读无年份目录 ``12月/12.31`` ⇒ 去年 12 月，不是今年。"""
+    from datetime import date as _date
+
+    today = _date.today()
+    if today.month == 12:
+        return  # 12 月时该日期尚未过期，不适用本回归
+    last_month = 12 if today.month == 1 else today.month - 1
+    year, month, day = parse_period_from_path(
+        f"/成品-小瑶/{last_month}月/{last_month}.28/a.mp4"
+    )
+    assert (year, month, day) == (today.year - 1, last_month, 28)
+    year, month, _ = parse_period_from_path(f"/成品-小瑶/{last_month}月/a.mp4")
+    assert year == today.year - 1
+
+
 def test_parse_period_from_path_no_match():
     """解析不出 ⇒ 全 0。"""
     assert parse_period_from_path("/随便/某个目录/a.mp4") == (0, 0, 0)

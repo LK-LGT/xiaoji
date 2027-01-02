@@ -2214,6 +2214,258 @@ def build_attendance_rest_work_card(
     )
 
 
+#: 飞书单卡最多 5 个 table 组件 —— 报告卡用 2 张（统计宽表 + 每日明细，明细超 10 行自动分页）
+_REPORT_CARD_MAX_TABLES = 5
+
+
+def _tile_column(label: str, value: str, *, background: str = "orange") -> dict[str, Any]:
+    return {
+        "tag": "column",
+        "width": "weighted",
+        "weight": 1,
+        "vertical_align": "center",
+        "background_style": background,
+        "padding": "8px",
+        "elements": [_markdown(f"{label}\n**{value}**")],
+    }
+
+
+def _tile_row(columns: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "horizontal_spacing": "6px",
+        "columns": columns,
+    }
+
+
+def _report_summary_line(stats: dict[str, Any]) -> str:
+    """「一、考勤统计」表头上方的一行总结（应出勤/实际出勤/漏打卡/补卡/请假/旷工/迟到/早退/休息/剩余调休）。"""
+    items = (
+        ("应出勤", f"{stats.get('expected', 0)} 天"),
+        ("实际出勤", f"{stats.get('attended', 0)} 天"),
+        ("漏打卡", f"{stats.get('missing', 0)} 天"),
+        ("补卡", f"{stats.get('makeup', 0)} 次"),
+        ("请假", f"{stats.get('leave', 0)} 天"),
+        ("旷工", f"{stats.get('absent', 0)} 天"),
+        ("迟到", f"{stats.get('late', 0)} 天"),
+        ("早退", f"{stats.get('early', 0)} 天"),
+        ("休息", f"{stats.get('rest', 0)} 天"),
+        ("剩余调休", f"{stats.get('remaining_adjusted', 0)} 天"),
+    )
+    return " · ".join(f"{label} {value}" for label, value in items)
+
+
+def _report_grid_element(
+    covered_dates: list[Any],
+    symbols: dict[Any, str],
+    *,
+    employee_name: str,
+    department_name: str,
+    stats: dict[str, Any],
+) -> dict[str, Any]:
+    """「一、考勤统计」：一行宽表（姓名 / 部门 / 每日符号 / 汇总），首列固定可横向滑动。
+
+    飞书 table 最多 50 列；2 + 31 天 + 6 项汇总 = 39 列，整月也放得下。
+    """
+    center = {"horizontal_align": "center", "vertical_align": "center"}
+    columns: list[dict[str, Any]] = [
+        {
+            "name": "col_0",
+            "display_name": "姓名",
+            "data_type": "text",
+            "width": "80px",
+            **center,
+        },
+        {
+            "name": "col_1",
+            "display_name": "部门",
+            "data_type": "text",
+            "width": "auto",
+            **center,
+        },
+    ]
+    row: dict[str, str] = {"col_0": employee_name or "—", "col_1": department_name or "—"}
+    index = 2
+    for day in covered_dates:
+        name = f"col_{index}"
+        columns.append(
+            {
+                "name": name,
+                "display_name": str(day.day),
+                "data_type": "text",
+                "width": "80px",
+                **center,
+            }
+        )
+        row[name] = symbols.get(day) or "—"
+        index += 1
+    stat_items = (
+        ("应出勤", stats.get("expected", 0)),
+        ("实际出勤", stats.get("attended", 0)),
+        ("现月休", stats.get("scheduled_rest", 0)),
+        ("实际休息", stats.get("actual_rest", 0)),
+        ("节假日", stats.get("holiday", 0)),
+        ("本月余休", stats.get("remaining_rest", 0)),
+    )
+    for label, value in stat_items:
+        name = f"col_{index}"
+        columns.append(
+            {
+                "name": name,
+                "display_name": label,
+                "data_type": "text",
+                "width": "80px",
+                **center,
+            }
+        )
+        row[name] = str(value)
+        index += 1
+    return {
+        "tag": "table",
+        "page_size": 1,
+        "row_height": "low",
+        "freeze_first_column": True,
+        "header_style": {
+            "text_align": "left",
+            "text_size": "normal",
+            "background_style": "grey",
+            "text_color": "grey",
+            "bold": True,
+            "lines": 1,
+        },
+        "columns": columns,
+        "rows": [row],
+    }
+
+
+def _kpi_tile_elements(kpis: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    """KPI 小卡（每行 3 个，橙底 column_set）。"""
+    elements: list[dict[str, Any]] = []
+    for offset in range(0, len(kpis), 3):
+        elements.append(
+            _tile_row(
+                [
+                    _tile_column(label, value, background="orange")
+                    for label, value in kpis[offset : offset + 3]
+                ]
+            )
+        )
+    return elements
+
+
+def _report_daily_table_elements(
+    daily_rows: list[tuple[str, str, str]]
+) -> list[dict[str, Any]]:
+    """「每日考勤结果」表：整期一张表（飞书 table 超 10 行自动分页）。"""
+    if not daily_rows:
+        return []
+    headers = ["日期", "星期", "打卡记录"]
+    return [_daily_table_element(headers, [list(row) for row in daily_rows])]
+
+
+def build_attendance_report_card(
+    *,
+    employee_name: str,
+    department_name: str = "",
+    position: str = "",
+    joined_at: str = "",
+    shift_label: str = "",
+    start: Any,
+    end: Any,
+    year: int,
+    month: int,
+    covered_dates: list[Any],
+    symbols: dict[Any, str],
+    stats: dict[str, Any],
+    remark: str = "",
+    kpis: list[tuple[str, str]] | None = None,
+    daily_rows: list[tuple[str, str, str]] | None = None,
+    period_text: str = "",
+    absent_days: Any = (),
+    counts: dict[str, Any] | None = None,
+    no_shift: bool = False,
+    url: str = "",
+) -> dict[str, Any]:
+    """考勤记录报告卡（对应公司「考勤记录」模板图）：
+
+    一、考勤统计：一行宽表（姓名 / 部门 / 每日符号 / 应出勤/实际出勤/
+    现月休/实际休息/节假日/本月余休），首列固定、可左右滑动 + 备注；
+    二、飞书打卡明细：基本信息 + 6 个 KPI 小卡 + 每日考勤结果表。
+
+    ⚠️ 飞书单卡最多 5 个 table（错误 11310 card table number over limit）、
+    单表最多 50 列；这里用 2 张 table（统计宽表 + 每日明细，31 天 ≤ 39 列，
+    明细超 10 行由飞书分页）。
+    """
+    kpis = list(kpis or [])
+    daily_rows = list(daily_rows or [])
+    counts = counts or {}
+    identity = " · ".join(
+        part for part in (employee_name, department_name, position) if part
+    )
+    subtitle = f"**{identity}**"
+    if period_text:
+        subtitle = f"{subtitle} ｜ {period_text}"
+
+    ledger = (
+        f"上月余未 {stats.get('carry_over', 0)} · "
+        f"本月调休 {stats.get('adjusted', 0)} · "
+        f"本月剩余调休 {stats.get('remaining_adjusted', 0)}"
+    )
+
+    info_parts = [
+        f"**部门**：{department_name or '—'}",
+        f"**职务**：{position or '—'}",
+        f"**入职日期**：{joined_at or '—'}",
+        f"**班次**：{shift_label or '—'}",
+    ]
+
+    elements: list[dict[str, Any]] = [
+        _markdown(subtitle),
+        _markdown(f"**一、考勤统计（{year}年{month}月）**"),
+        _markdown(_report_summary_line(stats)),
+        _report_grid_element(
+            covered_dates,
+            symbols,
+            employee_name=employee_name,
+            department_name=department_name,
+            stats=stats,
+        ),
+    ]
+    if remark:
+        elements.append(_markdown(f"备注：{remark}"))
+    elements.append(_markdown(ledger))
+    elements.append({"tag": "hr"})
+    elements.append(_markdown("**二、飞书打卡明细**"))
+    elements.append(_markdown("　".join(info_parts)))
+    if kpis:
+        elements.extend(_kpi_tile_elements(kpis))
+
+    if absent_days:
+        lines = _period_day_lines(absent_days)
+        lines += [
+            "",
+            f"合计：{_md_totals(counts, no_shift=no_shift)}",
+            "月底前还能补卡；次月 2 号会发核对卡，以核对结果为准。",
+        ]
+    else:
+        lines = ["本月考勤无异常。", "次月 2 号会发核对卡，确认后即锁定。"]
+    elements.append(_markdown("\n".join(lines)))
+
+    elements.append({"tag": "hr"})
+    elements.append(_markdown("**每日考勤结果**"))
+    elements.extend(_report_daily_table_elements(daily_rows))
+
+    web = _attendance_web_button(url)
+    if web is not None:
+        elements.append(web)
+    return build_card(
+        title=f"考勤记录 · {employee_name} · {_md_range(start, end)}",
+        elements=elements,
+        header_template="orange",
+    )
+
+
 def build_attendance_monthly_card(
     *,
     employee_name: str,

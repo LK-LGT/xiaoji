@@ -194,6 +194,23 @@ class TestBusinessDate:
         assert day == ""
         assert "date_unparsed" in anomalies
 
+    def test_文件名日期跨年回退(self):
+        """当前 1 月读无年份文件名 ``6月18日.mp4`` ⇒ 去年 6 月，不是未来日期。"""
+        from datetime import date
+        from types import SimpleNamespace
+
+        today = date.today()
+        if today.month == 12:
+            return
+        last_month = 12 if today.month == 1 else today.month - 1
+        f = SimpleNamespace(
+            path="/口播成品",
+            name=f"{last_month}月18日.mp4",
+            ctime=0,
+        )
+        day, _ = resolve_file_business_date(f)
+        assert day == date(today.year - 1, last_month, 18).isoformat()
+
     def test_中文日期文件名也识别为冲突(self):
         _, anomalies = resolve_business_date(
             "/成品-小雨/10月/10.17/10月17日 (1).mp4", "10月17日 (1).mp4"

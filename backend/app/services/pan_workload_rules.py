@@ -267,11 +267,19 @@ def resolve_file_business_date(
     name_date = _extract_name_date(file.name or "")
     if name_date:
         month, day_of_month = name_date
+        explicit_year = bool(default_year)
         year = default_year or time.localtime().tm_year
         try:
             resolved = date(year, month, day_of_month)
         except ValueError:
             resolved = None
+        if resolved and not explicit_year and resolved > date.today():
+            # ⚠️ 跨年回归（2027-01-02 实测）：``/口播成品/6月18日.mp4`` 只有
+            #   月日没有年份，补当前年会得到未来日期（2027-06-18）⇒ 回退一年。
+            try:
+                resolved = date(year - 1, month, day_of_month)
+            except ValueError:
+                pass
         if resolved:
             anomalies.append("date_from_name")
             return resolved.isoformat(), anomalies

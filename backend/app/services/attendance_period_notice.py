@@ -36,6 +36,10 @@ from ..domain.workday_models import (
 )
 from .access_control import _department_descendants
 from .attendance_anomaly_notice import format_shift_time
+from .attendance_template_export import (
+    build_attendance_report_card,
+    build_template_export,
+)
 from .feishu_card import (
     build_attendance_monthly_card,
     build_attendance_reconcile_card,
@@ -247,6 +251,28 @@ def _is_rest(record: AttendanceRecord) -> bool:
     )
 
 
+def _has_leave_supplement(record: AttendanceRecord) -> bool:
+    for attr in ("check_in_result_supplement", "check_out_result_supplement"):
+        value = str(getattr(record, attr, None) or "").strip()
+        if value == "Leave":
+            return True
+    return False
+
+
+def _is_rest_only_records(records: list[AttendanceRecord]) -> bool:
+    """当天记录是否只是「免打卡休息」：双端 NoNeedCheck、无打卡、无请假补卡标记。"""
+    if not records:
+        return False
+    for record in records:
+        if record.check_in_result != _NO_NEED_CHECK or record.check_out_result != _NO_NEED_CHECK:
+            return False
+        if record.check_in_time is not None or record.check_out_time is not None:
+            return False
+        if _has_leave_supplement(record):
+            return False
+    return True
+
+
 def _no_shift_label(record: AttendanceRecord) -> str:
     """无排班部门：只看上下班卡在不在，不看时间早晚。"""
     if _is_rest(record):
@@ -396,8 +422,14 @@ def _engine_day_status(
         abnormal = True
         label = "旷工"
     elif status == "请假/免打卡":
-        kind = "leave"
-        label = "请假/免打卡"
+        # 飞书把「排休日」也记成双端 NoNeedCheck + anomaly leave（无 Leave 补卡标记）。
+        # 没有请假补卡标记的纯免打卡日按「休息」展示，避免把月休算成请假。
+        if _is_rest_only_records(records):
+            kind = "rest"
+            label = "休息（免打卡）"
+        else:
+            kind = "leave"
+            label = "请假/免打卡"
     elif status == "免打卡":
         kind = "exempt"
         label = "免打卡"
@@ -689,9 +721,21 @@ def _build_period_card(
     *,
     period_key_value: str,
     web_base_url: str,
+    db: Session | None = None,
+    department_name: str = "",
 ) -> dict[str, Any]:
     url = _web_url(web_base_url)
     if notice_type == MONTHLY:
+        if db is not None:
+            # 月度卡做成「考勤记录」报告版式（与模板 xlsx 同一份取数）
+            return build_attendance_report_card(
+                db,
+                period,
+                employee_name=period.employee.name,
+                department_name=department_name,
+                position=period.employee.position or "",
+                url=url,
+            )
         return build_attendance_monthly_card(
             employee_name=period.employee.name,
             start=period.start,
@@ -822,10 +866,23 @@ def notify_period(
         "failed": 0,
         "skipped": 0,
         "skipped_no_open_id": 0,
+        "attachment_sent": 0,
+        "attachment_failed": 0,
     }
     if not start or not end or start > end:
         return result
     web_base_url = web_base_url or _period_web_base_url()
+    send_attachment = notice_type in (MONTHLY, RECONCILE) and callable(
+        getattr(client, "upload_file", None)
+    ) and callable(getattr(client, "send_file_message", None))
+    department_names: dict[str, str] = {}
+    if send_attachment or notice_type == MONTHLY:
+        department_names = {
+            str(row_id): str(name or "")
+            for row_id, name in db.execute(
+                select(Department.id, Department.name)
+            ).all()
+        }
 
     periods = build_periods(db, start, end)
     allowed_dept_ids = period_notice_department_ids(db)
@@ -881,6 +938,10 @@ def notify_period(
             period,
             period_key_value=period_key_value,
             web_base_url=web_base_url,
+            db=db,
+            department_name=department_names.get(
+                str(employee.department_id or ""), ""
+            ),
         )
         try:
             if client is None:
@@ -914,6 +975,35 @@ def notify_period(
             _ensure_reconcile_row(
                 db, employee.id, period_key_value, message_id, start=start, end=end
             )
+        if send_attachment:
+            # 卡片发成功后再补一条 xlsx 附件（交互卡片本身不能带附件）。
+            # 附件失败只告警，不回滚已发送状态——卡片已在员工手里。
+            try:
+                export = build_template_export(
+                    db,
+                    period,
+                    employee_name=employee.name,
+                    department_name=department_names.get(
+                        str(employee.department_id or ""), ""
+                    ),
+                    position=employee.position or "",
+                )
+                file_key = client.upload_file(
+                    export.filename, export.content, file_type="xlsx"
+                )
+                client.send_file_message(
+                    employee.feishu_open_id, file_key, title=export.filename
+                )
+                result["attachment_sent"] += 1
+            except Exception as exc:  # noqa: BLE001 —— 附件失败不影响卡片状态
+                result["attachment_failed"] += 1
+                logger.warning(
+                    "考勤周期提醒附件发送失败 notice_type=%s period_key=%s employee_id=%s error=%s",
+                    notice_type,
+                    period_key_value,
+                    employee.id,
+                    type(exc).__name__,
+                )
 
     db.commit()
     return result

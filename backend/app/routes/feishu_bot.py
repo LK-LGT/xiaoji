@@ -826,6 +826,7 @@ def _handle_attendance_dispute(
 
 
 def _deliver_attendance_export(
+    db: Session,
     client: FeishuClient,
     message: dict[str, Any],
     employee_id: str,
@@ -833,25 +834,24 @@ def _deliver_attendance_export(
     *,
     started: float,
 ) -> dict[str, Any]:
-    """把查到的考勤渲染成 xlsx 并经飞书 file 消息发出（2026-12-27）。
+    """把查到的考勤渲染成模板版 xlsx 并经飞书 file 消息发出（2026-12-27）。
 
     飞书发附件是两步：``upload_file`` 拿 file_key → ``send_file_message``。
-    卡片消息不能带附件。
+    卡片消息不能带附件。模板版两 sheet 见 ``attendance_template_export``。
     """
     from ..services import feishu_attendance_query as faq
 
-    export = faq.build_export(outcome)
+    export = faq.build_export(db, outcome)
     file_key = client.upload_file(export.filename, export.content, file_type="xlsx")
     client.send_file_message(
         message["open_id"], file_key, title=export.filename
     )
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     logger.info(
-        "飞书考勤表格导出：viewer=%s target=%s period=%s filename=%s size=%d 耗时=%dms",
+        "飞书考勤表格导出：viewer=%s target=%s period=%s size=%d 耗时=%dms",
         employee_id,
         outcome.target.id if outcome.target is not None else "-",
         outcome.draft.period,
-        export.filename,
         len(export.content),
         elapsed_ms,
     )
@@ -896,7 +896,7 @@ def _handle_attendance_export(
         )
         if outcome.kind == "found":
             return _deliver_attendance_export(
-                client, message, employee.id, outcome, started=started
+                db, client, message, employee.id, outcome, started=started
             )
     except Exception as exc:  # noqa: BLE001 —— 导出失败回提示卡，不拖垮事件处理
         log_exception(
@@ -988,7 +988,7 @@ def _handle_attendance_query(
         if faq.is_attendance_export_request(text):
             try:
                 return _deliver_attendance_export(
-                    client, message, employee.id, outcome, started=started
+                    db, client, message, employee.id, outcome, started=started
                 )
             except Exception as exc:  # noqa: BLE001
                 log_exception(

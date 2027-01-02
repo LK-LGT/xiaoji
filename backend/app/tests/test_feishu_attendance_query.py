@@ -462,7 +462,7 @@ def test_followup_export_after_query_sends_xlsx(db, people):
     assert r2["message"] == "已发送考勤表格"
     assert len(client.uploads) == 1
     filename, content, file_type = client.uploads[0]
-    assert filename == "谢楚华_2026年12月_考勤明细.xlsx"
+    assert filename == "谢楚华_2026年12月_考勤记录.xlsx"
     assert file_type == "xlsx"
     assert content[:2] == b"PK"
     assert len(client.file_messages) == 1
@@ -471,16 +471,21 @@ def test_followup_export_after_query_sends_xlsx(db, people):
     assert sent["file_key"] == "file_key_1"
     assert sent["title"] == filename
 
+    # 模板版两 sheet：「考勤」每日符号 +「飞书打卡明细」每日考勤结果
     workbook = load_workbook(io.BytesIO(content))
-    sheet = workbook["考勤明细"]
-    values = [cell.value for row in sheet.iter_rows() for cell in row]
-    text = "\n".join(str(v) for v in values if v is not None)
-    assert "谢楚华" in text
-    assert "AI技术部" in text
-    assert "2026-12-10" in text
-    assert "缺下班卡" in text
-    assert "异常" in text
-    assert "正常 1 天" in text and "缺卡 1 天" in text
+    assert workbook.sheetnames == ["考勤", "飞书打卡明细"]
+    summary = workbook["考勤"]
+    assert summary["A3"].value == "AI技术部"
+    assert summary["B3"].value == "谢楚华"
+    # 12-10 缺卡 → 缺；12-11 正常 → √
+    assert summary["L3"].value == "缺"
+    assert summary["M3"].value == "√"
+    detail = workbook["飞书打卡明细"]
+    assert detail["A3"].value == "谢楚华"
+    assert detail["C3"].value == "分拣员"
+    # 12-10 缺下班卡；12-11 正常上下班（00:00 / 09:00）
+    assert detail["AF3"].value == "正常(00:00),缺卡(-)"
+    assert detail["AG3"].value == "正常(00:00),正常(09:00)"
 
 
 def test_followup_export_without_context_gets_hint(db, people):

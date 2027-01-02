@@ -569,12 +569,13 @@ def run_query_for_target(
     )
 
 
-def build_export(outcome: AttendanceQueryOutcome) -> Any:
-    """把已查到的结果渲染成 ``AttendanceExport``（.xlsx）。"""
-    from . import feishu_attendance_export as fae
+def build_export(db: Session, outcome: AttendanceQueryOutcome) -> Any:
+    """把已查到的结果渲染成模板版考勤记录 ``TemplateExport``（.xlsx）。"""
+    from .attendance_template_export import build_template_export
 
     assert outcome.period is not None and outcome.target is not None
-    return fae.build_attendance_export(
+    return build_template_export(
+        db,
         outcome.period,
         employee_name=outcome.target.name,
         department_name=outcome.department_name,
