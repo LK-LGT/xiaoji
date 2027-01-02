@@ -147,6 +147,16 @@ export interface UserItem {
   forceChangePassword: boolean
   lastLoginAt?: string
   createdAt: string
+  /** 生命周期阶段：probation 试用期 / regular 正式 / resigned 已离职。 */
+  lifecycleStage?: 'probation' | 'regular' | 'resigned' | null
+  lifecycleStageLabel?: string
+  joinedAt?: string | null
+  probationMonths?: number | null
+  probationEndDate?: string | null
+  regularizedAt?: string | null
+  resignedAt?: string | null
+  handoverToName?: string | null
+  rosterRecordId?: string | null
 }
 
 // ⚠️ **``PermissionNode`` 已随「权限管理」页下线一起移除**（2026-11-26）

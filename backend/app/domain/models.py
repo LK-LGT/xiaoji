@@ -117,6 +117,21 @@ class Employee(Base):
     manager_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("employee.id"), nullable=True)
     employment_status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
     joined_at: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # ── 员工生命周期（入职—试用—转正—离职，2026-12-30）──────────────
+    # lifecycle_stage：probation(试用期) / regular(已转正) / resigned(已离职)；
+    # NULL 表示存量未纳管（转正/离职审批通过时按花名册记录回填）。
+    lifecycle_stage: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    #: 飞书《员工在职花名册》对应行的 record_id（null 表示尚未回写成功）
+    roster_record_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    #: 入职办理来源：待入职信息表的 record_id，或手工办理 `manual:<employee_id>`
+    onboarding_record_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    probation_months: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: 转正日期 = 入职日期 + 试用期（月），试用提醒与转正审批的锚点
+    probation_end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    regularized_at: Mapped[date | None] = mapped_column(Date, nullable=True)
+    resigned_at: Mapped[date | None] = mapped_column(Date, nullable=True)
+    handover_to_employee_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    handover_to_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     # 兼岗 / 虚拟组等飞书表达不清的关系，由 HR 补一张对应表（见方案第八节）
     special_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
@@ -312,6 +327,42 @@ class HrLedgerApplyLog(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_now, onupdate=_now, nullable=False
+    )
+
+
+class ProbationReminderLog(Base):
+    """试用期转正提醒发送日志（2026-12-30）。
+
+    唯一键 (employee_id, probation_end_date, milestone, recipient_employee_id)
+    保证同一员工同一转正日期同一节点（D-15/D-7/D-1）只给同一收件人发一次；
+    ``failed`` 的在 ``max_attempts`` 内由下一轮重试。
+    收件人 ``recipient_kind``：employee(本人) / manager(直属上级) / hr(人事/管理员)。
+    """
+
+    __tablename__ = "probation_reminder_log"
+    __table_args__ = (
+        UniqueConstraint(
+            "employee_id",
+            "probation_end_date",
+            "milestone",
+            "recipient_employee_id",
+            name="uq_probation_reminder_log",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    employee_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    probation_end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    milestone: Mapped[str] = mapped_column(String(16), nullable=False)
+    recipient_employee_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    recipient_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="failed", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=_now, onupdate=_now, nullable=False

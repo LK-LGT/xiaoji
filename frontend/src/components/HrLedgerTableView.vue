@@ -144,6 +144,17 @@
             </el-button>
           </template>
         </el-table-column>
+        <el-table-column
+          v-if="showRowActions"
+          label="操作"
+          width="120"
+          fixed="right"
+          align="center"
+        >
+          <template #default="{ row }">
+            <slot name="rowActions" :row="row" :table-id="activeTableId" />
+          </template>
+        </el-table-column>
       </el-table>
     </div>
     <div class="pagination-row">
@@ -284,7 +295,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, useSlots, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   decideHrLedgerApproval,
@@ -303,9 +314,12 @@ const props = withDefaults(
   defineProps<{
     tables: Array<{ tableId: string; label?: string }>
     pageSize?: number
+    /** 仅当此表为当前表时显示 rowActions 插槽的操作列；不传则任意表都显示。 */
+    actionTableId?: string
   }>(),
   { pageSize: 20 },
 )
+const slots = useSlots()
 
 const recordDrawerVisible = ref(false)
 const activeRecord = ref<HrLedgerRecordItem | null>(null)
@@ -345,6 +359,11 @@ const statusTabMode = computed(
   () => props.tables.length === 1 && APPROVAL_TABLE_IDS.has(props.tables[0]?.tableId ?? ''),
 )
 const showApprovalAction = computed(() => APPROVAL_TABLE_IDS.has(activeTableId.value))
+const showRowActions = computed(
+  () =>
+    Boolean(slots.rowActions) &&
+    (!props.actionTableId || props.actionTableId === activeTableId.value),
+)
 const canDecide = computed(() =>
   (approvalDetail.value?.tasks || []).some((task) => task.canDecide),
 )

@@ -190,3 +190,151 @@ export interface HrAnalyticsEmployeeQuery {
 
 export const getHrAnalyticsEmployees = (params: HrAnalyticsEmployeeQuery) =>
   http.get<unknown, HrAnalyticsEmployeePage>('/hr-ledger/analytics/employees', { params })
+
+// ── 员工生命周期工作流（入职-试用-转正-离职）──────────────────────────
+
+export interface LifecycleOnboardingPayload {
+  pendingRecordId?: string
+  realName?: string
+  mobile?: string
+  positionName?: string
+  deptId?: string
+  directLeaderId?: string
+  roleId?: string
+  hireDate?: string
+  probationMonths?: number
+}
+
+export interface LifecycleOnboardingRosterResult {
+  status: 'created' | 'updated' | 'skipped' | 'failed'
+  action: 'create' | 'update'
+  recordId: string | null
+  updatedFields: string[]
+  warnings: string[]
+  error: string | null
+}
+
+export interface LifecycleOnboardingResult {
+  employeeId: string
+  accountCreated: boolean
+  username: string
+  employeeNo: string
+  initialPassword: string | null
+  realName: string
+  departmentName: string
+  positionName: string
+  directLeaderName?: string
+  hireDate: string
+  probationMonths: number
+  probationEndDate: string
+  lifecycleStage: string
+  roster: LifecycleOnboardingRosterResult
+}
+
+export const completeLifecycleOnboarding = (payload: LifecycleOnboardingPayload) =>
+  http.post<unknown, LifecycleOnboardingResult>('/hr-ledger/lifecycle/onboarding', payload, {
+    timeout: 120000,
+  })
+
+export type ProbationStatus = 'overdue' | 'due_soon' | 'normal' | 'unset'
+
+export interface ProbationRecord {
+  id: string
+  name: string
+  loginAccount: string
+  position: string
+  departmentId: string | null
+  departmentName: string
+  managerId: string | null
+  managerName: string
+  joinedAt: string | null
+  probationMonths: number | null
+  probationEndDate: string | null
+  daysLeft: number | null
+  status: ProbationStatus
+  rosterRecordId: string | null
+  onboardingRecordId: string | null
+  feishuBound: boolean
+  lastRemindedAt?: string | null
+  lastMilestone?: string | null
+}
+
+export interface ProbationListResult {
+  records: ProbationRecord[]
+  total: number
+  pageNo: number
+  pageSize: number
+  today: string
+}
+
+export const getLifecycleProbations = (params: {
+  keyword?: string
+  status?: string
+  pageNo?: number
+  pageSize?: number
+}) => http.get<unknown, ProbationListResult>('/hr-ledger/lifecycle/probations', { params })
+
+export interface ProbationReminderRecipientResult {
+  employeeId: string
+  kind: 'hr' | 'manager'
+  status: string
+}
+
+export interface ProbationReminderSummary {
+  status: 'ok'
+  date: string
+  dryRun: boolean
+  candidates: number
+  reminders: Array<{
+    employeeId: string
+    name: string
+    milestone: string
+    daysRemaining: number
+    probationEndDate: string
+    recipients: ProbationReminderRecipientResult[]
+  }>
+  sent: number
+  failed: number
+  skipped: number
+  durationMs: number
+}
+
+export const runLifecycleReminders = (dryRun = false) =>
+  http.post<unknown, ProbationReminderSummary>(
+    '/hr-ledger/lifecycle/reminders/run',
+    undefined,
+    { params: { dryRun }, timeout: 120000 },
+  )
+
+// ── 飞书花名册 → 本地员工档案对账 ─────────────────────────────────────
+
+export interface RosterSyncChange {
+  recordId: string
+  employeeId: string
+  name: string
+  matchedBy: string
+  changes: Record<string, unknown>
+}
+
+export interface RosterSyncSummary {
+  status: 'ok' | 'partial' | 'error'
+  runId: string
+  dryRun: boolean
+  syncedAt: string
+  rosterRows: number
+  matched: number
+  updated: number
+  unchanged: number
+  unmatched: Array<{ recordId: string; name: string; status: string; reason: string }>
+  changes: RosterSyncChange[]
+  warnings: string[]
+  errors: number
+  durationMs: number
+}
+
+export const syncRosterToLocalEmployees = (dryRun = false) =>
+  http.post<unknown, RosterSyncSummary>(
+    '/hr-ledger/lifecycle/roster-sync',
+    undefined,
+    { params: { dryRun }, timeout: 120000 },
+  )

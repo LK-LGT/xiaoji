@@ -1205,6 +1205,14 @@ class OrganizationSyncService:
                 (Employee.id == user_id) | (Employee.feishu_user_id == user_id)
             )
         ).scalars().first()
+        if employee is None and item.get("open_id"):
+            # 2026-12-30：入职办理 / 花名册对账建的本地员工 id 是 LOCAL_xxx，
+            # 没有 feishu_user_id 时先按 open_id 认领，避免通讯录同步再建一条重复档案。
+            employee = self.db.execute(
+                select(Employee).where(
+                    Employee.feishu_open_id == str(item.get("open_id"))
+                )
+            ).scalars().first()
         if employee is None:
             employee = Employee(
                 id=user_id,

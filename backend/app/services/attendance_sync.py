@@ -37,6 +37,19 @@ from .feishu_client import FeishuClient, FeishuError
 logger = logging.getLogger(__name__)
 
 
+def feishu_user_id_of(employee: Employee) -> str:
+    """本地员工对应的飞书 user_id / open_id（用于调飞书考勤接口）。
+
+    通讯录同步建的人员 ``id`` 就是飞书 user_id；入职办理建的本地员工
+    ``id`` 以 ``LOCAL_`` 开头，只能用绑定的 ``feishu_user_id`` / ``feishu_open_id``。
+    """
+    if employee.feishu_user_id:
+        return str(employee.feishu_user_id)
+    if employee.id and not str(employee.id).startswith("LOCAL_"):
+        return str(employee.id)
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # 飞书 check_result → 六类异常 的映射
 # ---------------------------------------------------------------------------
@@ -254,7 +267,25 @@ class AttendanceSyncService:
         if not employees:
             return report
 
-        user_ids = [e.id for e in employees]
+        # 2026-12-30：入职办理创建的本地员工 id 形如 LOCAL_xxx，不是飞书 user_id。
+        # 这里统一映射 飞书 user_id / open_id → 本地 Employee.id，拉取用飞书 id，
+        # 落库时再换回本地 id，避免这些员工的考勤拉不到或被写到错误的 employee_id 下。
+        id_map: dict[str, str] = {}
+        api_user_ids: list[str] = []
+        for employee in employees:
+            api_id = feishu_user_id_of(employee)
+            if not api_id:
+                continue
+            id_map[api_id] = employee.id
+            id_map.setdefault(employee.id, employee.id)
+            if employee.feishu_open_id:
+                id_map.setdefault(employee.feishu_open_id, employee.id)
+            if api_id not in api_user_ids:
+                api_user_ids.append(api_id)
+        if not api_user_ids:
+            report.errors.append("没有可同步的飞书员工（未绑定飞书 user_id / open_id）")
+            return report
+        user_ids = api_user_ids
         windows = self._split_windows(start_date, end_date)
 
         for win_start, win_end in windows:
@@ -272,7 +303,7 @@ class AttendanceSyncService:
                 continue
 
             report.task_count += len(tasks)
-            self._persist_tasks(tasks, report)
+            self._persist_tasks(tasks, report, id_map=id_map)
 
         self.db.flush()
 
@@ -284,13 +315,19 @@ class AttendanceSyncService:
     # -- 落库 ---------------------------------------------------------------
 
     def _persist_tasks(
-        self, tasks: Iterable[dict[str, Any]], report: AttendanceSyncReport
+        self,
+        tasks: Iterable[dict[str, Any]],
+        report: AttendanceSyncReport,
+        *,
+        id_map: dict[str, str] | None = None,
     ) -> None:
         """把飞书任务写入 attendance_record（按唯一键 upsert）。"""
         for task in tasks:
             user_id = str(task.get("user_id") or "").strip()
             if not user_id:
                 continue
+            if id_map is not None:
+                user_id = id_map.get(user_id, user_id)
             work_date = _parse_day(task.get("day"))
             if work_date is None:
                 continue

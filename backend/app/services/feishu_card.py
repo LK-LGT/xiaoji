@@ -2487,6 +2487,71 @@ def build_weekly_report_digest_card(
     )
 
 
+
+def build_probation_reminder_card(
+    *,
+    name: str,
+    department_name: str = "",
+    position_name: str = "",
+    joined_at: str = "",
+    probation_months: int | None = None,
+    probation_end_date: str = "",
+    days_remaining: int,
+    manager_name: str = "",
+    url: str = "",
+) -> dict[str, Any]:
+    """试用期转正到期提醒卡（发给 HR / 直属上级，2026-12-30）。"""
+    if days_remaining > 0:
+        title = f"试用期转正提醒 · 剩余 {days_remaining} 天"
+        header_template = "orange"
+        if days_remaining <= 7:
+            status_line = f"距离转正到期日还有 **{days_remaining} 天**，请及时跟进转正申请。"
+        else:
+            status_line = f"距离转正到期日还有 **{days_remaining} 天**，请提前安排转正评估。"
+    elif days_remaining == 0:
+        title = "试用期已到期提醒"
+        header_template = "red"
+        status_line = "试用期**今天到期**，请尽快确认转正结果。"
+    else:
+        title = "试用期已到期提醒"
+        header_template = "red"
+        status_line = f"试用期已**超期 {-days_remaining} 天**，请尽快确认转正结果。"
+    lines = [
+        status_line,
+        "",
+        f"**员工**：{name}",
+    ]
+    if department_name:
+        lines.append(f"**部门**：{department_name}")
+    if position_name:
+        lines.append(f"**岗位**：{position_name}")
+    if joined_at:
+        lines.append(f"**入职日期**：{joined_at}")
+    if probation_months:
+        lines.append(f"**试用期（月）**：{probation_months}")
+    if probation_end_date:
+        lines.append(f"**转正到期日**：{probation_end_date}")
+    if manager_name:
+        lines.append(f"**直属上级**：{manager_name}")
+    elements: list[dict[str, Any]] = [_markdown("\n".join(lines))]
+    if url:
+        button = _button(
+            "查看转正申请",
+            "probation_reminder_view",
+            {},
+            type="default",
+            url=url,
+            name="probation_reminder_web",
+        )
+        button["width"] = "fill"
+        elements.append(button)
+    return build_card(
+        title=title,
+        elements=elements,
+        header_template=header_template,
+    )
+
+
 __all__ = [
     "ACTION_CANCEL",
     "ACTION_CONFIRM",
@@ -2528,4 +2593,5 @@ __all__ = [
     "build_qa_write_denied_card",
     "build_qa_subject_picker_card",
     "build_qa_task_picker_card",
+    "build_probation_reminder_card",
 ]

@@ -154,12 +154,41 @@ def _department_name(db: Session, employee: Employee) -> str:
     return dept.name if dept else ""
 
 
+def _lifecycle_fields(employee: Employee) -> dict[str, Any]:
+    """员工生命周期展示字段（2026-12-30）。存量未纳管员工按在职状态兜底。"""
+    stage = employee.lifecycle_stage
+    if stage == "probation":
+        label = "试用期"
+    elif stage == "resigned" or employee.employment_status == "exited":
+        label = "已离职"
+    elif stage == "regular":
+        label = "正式"
+    else:
+        label = "已离职" if employee.employment_status == "exited" else "正式"
+    return {
+        "lifecycleStage": stage or "",
+        "lifecycleStageLabel": label,
+        "joinedAt": employee.joined_at.isoformat() if employee.joined_at else "",
+        "probationMonths": employee.probation_months,
+        "probationEndDate": (
+            employee.probation_end_date.isoformat() if employee.probation_end_date else ""
+        ),
+        "regularizedAt": (
+            employee.regularized_at.isoformat() if employee.regularized_at else ""
+        ),
+        "resignedAt": employee.resigned_at.isoformat() if employee.resigned_at else "",
+        "handoverToName": employee.handover_to_name or "",
+        "rosterRecordId": employee.roster_record_id or "",
+    }
+
+
 def list_user_items(
     db: Session,
     *,
     keyword: str | None = None,
     dept_id: str | None = None,
     status: int | None = None,
+    lifecycle_stage: str | None = None,
     page_no: int = 1,
     page_size: int = 20,
 ) -> dict[str, Any]:
@@ -188,6 +217,15 @@ def list_user_items(
 
     if status is not None:
         items = [item for item in items if item["status"] == status]
+    if lifecycle_stage and lifecycle_stage != "all":
+        items = [
+            item
+            for item in items
+            if item["lifecycleStageLabel"]
+            == {"probation": "试用期", "regular": "正式", "resigned": "已离职"}.get(
+                lifecycle_stage, lifecycle_stage
+            )
+        ]
 
     total = len(items)
     start = max(0, (page_no - 1) * page_size)
@@ -230,6 +268,7 @@ def build_user_item(db: Session, employee: Employee) -> dict[str, Any]:
         "forceChangePassword": False,
         "lastLoginAt": None,
         "createdAt": employee.created_at.isoformat() if employee.created_at else "",
+        **_lifecycle_fields(employee),
     }
 
 

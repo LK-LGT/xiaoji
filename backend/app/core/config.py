@@ -619,6 +619,20 @@ class Settings(BaseSettings):
     hr_ledger_approval_interval_seconds: int = 60
 
     # ─────────────────────────────────────────────────────────────
+    # ★ 员工生命周期（入职—试用—转正—离职，2026-12-30）
+    #
+    # 转正到期提醒调度器默认关闭；关闭时手动「立即检查」接口仍可用。
+    # ─────────────────────────────────────────────────────────────
+    hr_lifecycle_reminder_enabled: bool = False
+    hr_lifecycle_reminder_hour: int = 9
+    hr_lifecycle_reminder_minute: int = 10
+    #: 提前提醒天数，逗号分隔；每天只发命中当天的那个节点（如 D-15/D-7/D-1）
+    hr_lifecycle_probation_remind_days: str = "15,7,1"
+    hr_lifecycle_reminder_max_attempts: int = 3
+    #: 入职办理未填试用期时的默认值（月）
+    hr_lifecycle_probation_default_months: int = 3
+
+    # ─────────────────────────────────────────────────────────────
     # ★ 业务数据多维表格（周报汇报 / 月度考勤核对 / 考勤异议，2026-12-26）
     # 系统 → 飞书多维表格单向同步，供 HR 在飞书里查看与筛选。
     # ─────────────────────────────────────────────────────────────

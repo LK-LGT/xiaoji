@@ -437,6 +437,21 @@ def sync_from_settings(db: Session, *, now: datetime | None = None) -> dict[str,
                 "status": "error",
                 "error": safe_exception_text(exc)[:500],
             }
+        # 2026-12-30：花名册 → 本地员工档案对账（在职/离职/部门/直属上级/试用期），
+        # 让考勤看板、推送名单与各类提醒跟着花名册更新。
+        try:
+            from .hr_roster_sync import reconcile_local_employees
+
+            summary["rosterSync"] = reconcile_local_employees(
+                db, app_token=app_token, reader=reader, now=now
+            )
+        except Exception as exc:  # noqa: BLE001 - 对账失败不影响台账同步结果
+            db.rollback()
+            log_exception(logger, "人事花名册本地员工对账失败", exc=exc)
+            summary["rosterSync"] = {
+                "status": "error",
+                "error": safe_exception_text(exc)[:500],
+            }
         return summary
     finally:
         try:

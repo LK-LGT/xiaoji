@@ -7,6 +7,8 @@ const read = (path: string) =>
   readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
 
 const component = read('../src/components/HrLedgerTableView.vue')
+const ledgerApi = read('../src/api/hrLedger.ts')
+const management = read('../src/views/system/EmployeeManagement.vue')
 const register = read('../src/views/system/EmployeeRegister.vue')
 const transfers = read('../src/views/system/EmployeeTransfers.vue')
 const offboarding = read('../src/views/system/EmployeeOffboarding.vue')
@@ -19,7 +21,33 @@ test('入职办理页面展示待入职信息与入职资料台账', () => {
   assert.match(register, /tbl8H3Un0b7Ymybl/)
   assert.match(register, /待入职信息/)
   assert.match(register, /入职资料台账/)
-  assert.match(register, /registerEmployee\(/)
+  assert.match(register, /completeLifecycleOnboarding\(/)
+  assert.match(register, /pendingRecordId/)
+  assert.match(register, /试用期（月）/)
+  assert.match(register, /入职日期/)
+  assert.match(register, /rowActions/)
+  assert.match(ledgerApi, /\/hr-ledger\/lifecycle\/onboarding/)
+})
+
+test('入职办理不再只调用旧的建号接口', () => {
+  assert.equal(register.includes('registerEmployee('), false)
+})
+
+test('转正/调动页面展示试用期名单与提醒检查', () => {
+  assert.match(transfers, /getLifecycleProbations/)
+  assert.match(transfers, /runLifecycleReminders/)
+  assert.match(transfers, /试用期员工/)
+  assert.match(transfers, /立即检查提醒/)
+  assert.match(transfers, /转正到期日/)
+  assert.match(ledgerApi, /\/hr-ledger\/lifecycle\/probations/)
+  assert.match(ledgerApi, /\/hr-ledger\/lifecycle\/reminders\/run/)
+})
+
+test('员工花名册展示生命周期阶段列与筛选', () => {
+  assert.match(management, /生命周期/)
+  assert.match(management, /lifecycleStage/)
+  assert.match(management, /lifecycleStageLabel/)
+  assert.match(management, /probation/)
 })
 
 test('转正/调动页面展示转正申请台账而非占位空页', () => {
@@ -59,4 +87,17 @@ test('三个生命周期页面仍挂在员工管理菜单与路由下', () => {
     assert.match(menu, new RegExp(route))
     assert.match(router, new RegExp(route))
   }
+})
+
+test('员工花名册页支持从飞书花名册同步本地员工', () => {
+  assert.match(ledgerApi, /syncRosterToLocalEmployees/)
+  assert.match(ledgerApi, /\/hr-ledger\/lifecycle\/roster-sync/)
+  assert.match(management, /syncRosterToLocalEmployees/)
+  assert.match(management, /同步花名册/)
+})
+
+test('入职办理预填兼容飞书待入职信息真实列名', () => {
+  assert.match(register, /待入职姓名-自动/)
+  assert.match(register, /待入职岗位-自动/)
+  assert.match(register, /待入职时间-自动/)
 })

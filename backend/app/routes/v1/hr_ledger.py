@@ -20,6 +20,8 @@ from ...core.observability import log_exception, safe_exception_text
 from ...dependencies import get_current_user
 from ...domain.models import Employee, HrLedgerRecord, HrLedgerTable
 from ...services.access_control import PermissionAction, build_access_context
+from ...services.employee_lifecycle import list_probations
+from ...services.feishu_client import FeishuClient, FeishuError
 from ...services.hr_analytics import (
     ROSTER_TABLE_ID,
     ROSTER_TABLE_NAME,
@@ -28,7 +30,6 @@ from ...services.hr_analytics import (
     build_hr_analytics,
     employee_matches,
 )
-from ...services.feishu_client import FeishuClient, FeishuError
 from ...services.hr_ledger_apply import apply_from_settings
 from ...services.hr_ledger_approval import decide_approval_task, get_approval_detail
 from ...services.hr_ledger_sync import (
@@ -36,9 +37,14 @@ from ...services.hr_ledger_sync import (
     STATUS_FILTER_FIELD,
     STATUS_FILTER_OPTIONS,
     STATUS_FILTER_TABLE_IDS,
+    build_reader_from_settings,
     list_table_metadata,
     sync_from_settings,
 )
+from ...services.hr_onboarding import complete_onboarding
+from ...services.hr_probation_reminder import run_probation_reminders
+from ...services.hr_roster_sync import reconcile_from_settings
+from .system_users import require_employee_admin
 
 logger = logging.getLogger(__name__)
 
@@ -408,5 +414,155 @@ async def apply_hr_ledger_now(
         summary.get("applied"),
         summary.get("skipped"),
         summary.get("failed"),
+    )
+    return _ok(summary)
+
+
+# ─────────────────────────────────────────────────────────────────
+# 员工生命周期（入职办理 / 试用期名单 / 转正提醒，2026-12-30）
+# ─────────────────────────────────────────────────────────────────
+
+
+class OnboardingRequest(BaseModel):
+    pendingRecordId: str | None = Field(None, max_length=128)
+    realName: str | None = Field(None, max_length=80)
+    mobile: str | None = Field(None, max_length=20)
+    positionName: str | None = Field(None, max_length=80)
+    deptId: str | None = Field(None, max_length=64)
+    directLeaderId: str | None = Field(None, max_length=64)
+    roleId: str | None = Field(None, max_length=64)
+    hireDate: str | None = Field(None, max_length=32)
+    probationMonths: int | None = Field(None, ge=1, le=24)
+
+
+@router.post("/lifecycle/onboarding")
+async def lifecycle_onboarding(
+    payload: OnboardingRequest,
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
+) -> dict:
+    """入职办理：建本地账号 + 写飞书花名册（试用期/入职日期/试用期月数/转正日期）。"""
+    require_employee_admin(db, current_user)
+    if not (settings.hr_ledger_app_token or "").strip():
+        raise HTTPException(status_code=400, detail="未配置人事台账多维表格（HR_LEDGER_APP_TOKEN）")
+    try:
+        client, reader = build_reader_from_settings()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        result = complete_onboarding(
+            db,
+            payload.model_dump(exclude_none=True),
+            reader=reader,
+            operator_id=current_user.id,
+        )
+    finally:
+        try:
+            client.close()
+        except Exception:  # pragma: no cover
+            pass
+    return _ok(result)
+
+
+@router.get("/lifecycle/probations")
+async def list_lifecycle_probations(
+    keyword: str | None = Query(None, max_length=80),
+    status: str | None = Query(None, max_length=32),
+    pageNo: int = Query(1, ge=1),
+    pageSize: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
+) -> dict:
+    """试用期员工名单（含转正到期日/剩余天数/最近提醒）。"""
+    _ensure_access(db, current_user)
+    return _ok(
+        list_probations(
+            db,
+            keyword=keyword,
+            status=status,
+            page_no=pageNo,
+            page_size=pageSize,
+        )
+    )
+
+
+@router.post("/lifecycle/reminders/run")
+async def run_lifecycle_reminders_now(
+    dryRun: bool = Query(False, description="只计算提醒计划，不发卡片不落日志"),
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
+) -> dict:
+    """立即检查试用期到期并给 HR/直属上级发飞书提醒（不受调度开关限制）。"""
+    _ensure_access(db, current_user)
+    client = None
+    try:
+        if not dryRun:
+            client = _build_feishu_client()
+        summary = run_probation_reminders(db, client=client, dry_run=bool(dryRun))
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        log_exception(logger, "手动转正提醒失败", exc=exc)
+        raise HTTPException(
+            status_code=502,
+            detail=f"转正提醒失败：{safe_exception_text(exc)[:200]}",
+        ) from exc
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:  # pragma: no cover
+                pass
+    logger.info(
+        "hr_lifecycle manual reminders by=%s dry_run=%s candidates=%s reminders=%s sent=%s failed=%s skipped=%s",
+        current_user.id,
+        dryRun,
+        summary.get("candidates"),
+        len(summary.get("reminders") or []),
+        summary.get("sent"),
+        summary.get("failed"),
+        summary.get("skipped"),
+    )
+    return _ok(summary)
+
+
+@router.post("/lifecycle/roster-sync")
+async def sync_roster_to_local_employees(
+    dryRun: bool = Query(False, description="只计算对账差异，不写本地员工"),
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
+) -> dict:
+    """按飞书《员工在职花名册》对齐本地员工档案（离职/入职/调动/直属上级/试用期）。
+
+    考勤看板、异常提醒、周期提醒与月度核对催办都读本地 Employee，对账后就跟着花名册更新。
+    """
+    require_employee_admin(db, current_user)
+    token = (settings.hr_ledger_app_token or "").strip()
+    if not token:
+        raise HTTPException(
+            status_code=400, detail="未配置人事台账多维表格（HR_LEDGER_APP_TOKEN）"
+        )
+    try:
+        summary = reconcile_from_settings(db, dry_run=bool(dryRun))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        log_exception(logger, "花名册同步本地员工失败", exc=exc)
+        raise HTTPException(
+            status_code=502,
+            detail=f"花名册同步失败：{safe_exception_text(exc)[:200]}",
+        ) from exc
+    logger.info(
+        "hr_roster_sync manual by=%s dry_run=%s run_id=%s roster_rows=%s updated=%s unmatched=%s",
+        current_user.id,
+        dryRun,
+        summary.get("runId"),
+        summary.get("rosterRows"),
+        summary.get("updated"),
+        len(summary.get("unmatched") or []),
     )
     return _ok(summary)

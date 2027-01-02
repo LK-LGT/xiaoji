@@ -258,7 +258,13 @@ def run_reconcile_stage(
     sent_rows: list[AttendanceMonthReconcile] = []
     for row in rows:
         employee = db.get(Employee, row.employee_id)
-        if employee is None or not employee.feishu_open_id:
+        # 2026-12-30：离职 / 已停用账号的人不再催办（花名册对账会及时把离职者置为 exited+disabled）
+        if (
+            employee is None
+            or employee.employment_status != "active"
+            or employee.account_status == "disabled"
+            or not employee.feishu_open_id
+        ):
             result["skipped"] += 1
             continue
         try:

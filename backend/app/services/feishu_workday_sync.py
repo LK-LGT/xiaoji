@@ -112,7 +112,18 @@ def sync_month(
     """
     start, end = _parse_period(period)
     employees = _active_employees(db)
-    employee_ids = [employee.id for employee in employees]
+    # 2026-12-30：本地员工 id 可能不是飞书 user_id（入职办理创建的 LOCAL_xxx），
+    # 拉取用飞书 id，落库前映射回本地 Employee.id，否则这些人的排班永远拉不到。
+    from .attendance_sync import feishu_user_id_of
+
+    api_id_to_local: dict[str, str] = {}
+    employee_ids: list[str] = []
+    for employee in employees:
+        api_id = feishu_user_id_of(employee)
+        if not api_id:
+            continue
+        api_id_to_local[api_id] = employee.id
+        employee_ids.append(api_id)
     if not employee_ids:
         return {
             "period": period,
@@ -144,6 +155,8 @@ def sync_month(
                     continue
                 for row in rows:
                     employee_id = str(row.get("user_id") or "")
+                    if employee_id:
+                        employee_id = api_id_to_local.get(employee_id, employee_id)
                     work_date = _row_date(row)
                     if not employee_id or work_date is None:
                         continue

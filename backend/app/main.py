@@ -787,6 +787,15 @@ def _startup() -> None:
     except Exception:
         logging.getLogger(__name__).exception("启动人事台账同步失败")
     try:
+        # ★ 试用期转正到期提醒（2026-12-30）
+        # ⚠️ 默认关闭（``hr_lifecycle_reminder_enabled``）。
+        from .services.hr_lifecycle_reminder_scheduler import (
+            start as start_hr_lifecycle_reminder_scheduler,
+        )
+        start_hr_lifecycle_reminder_scheduler()
+    except Exception:
+        logging.getLogger(__name__).exception("启动转正提醒调度器失败")
+    try:
         # ★ 业务数据 → 新飞书多维表格（周报汇报 / 月度考勤核对 / 考勤异议，2026-12-26）
         from .services.work_bitable_scheduler import (
             start as start_work_bitable_scheduler,
@@ -919,6 +928,13 @@ def _shutdown() -> None:
         stop_hr_ledger_scheduler()
     except Exception:
         logging.getLogger(__name__).exception("停止人事台账同步失败")
+    try:
+        from .services.hr_lifecycle_reminder_scheduler import (
+            stop as stop_hr_lifecycle_reminder_scheduler,
+        )
+        stop_hr_lifecycle_reminder_scheduler()
+    except Exception:
+        logging.getLogger(__name__).exception("停止转正提醒调度器失败")
     try:
         from .services.work_bitable_scheduler import (
             stop as stop_work_bitable_scheduler,

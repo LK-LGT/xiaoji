@@ -7,6 +7,7 @@
         <p class="page-subtitle">维护员工归属、直属负责人、角色和账号状态；新入职员工请从“入职办理”进入。</p>
       </div>
       <div class="toolbar">
+        <el-button :loading="syncingRoster" @click="syncRoster">同步花名册</el-button>
         <el-button @click="downloadTemplate">下载模板</el-button>
         <el-upload :auto-upload="false" :show-file-list="false" accept=".xlsx,.xls" :on-change="handleImport"><el-button>导入</el-button></el-upload>
         <el-button @click="exportList">导出</el-button>
@@ -20,6 +21,7 @@
         <el-option v-for="dept in flatDepartments" :key="dept.id" :label="`${'　'.repeat(dept.depth)}${dept.name}`" :value="dept.id" />
       </el-select>
       <el-select v-model="filters.status" clearable placeholder="账号状态"><el-option label="启用" :value="1" /><el-option label="禁用" :value="0" /></el-select>
+      <el-select v-model="filters.lifecycleStage" clearable placeholder="生命周期阶段"><el-option label="试用期" value="probation" /><el-option label="正式" value="regular" /><el-option label="已离职" value="resigned" /></el-select>
       <el-button type="primary" @click="loadUsers">查询</el-button><el-button @click="resetFilters">重置</el-button>
     </div>
 
@@ -34,6 +36,9 @@
         <el-table-column prop="departmentName" label="归属组织" min-width="150" />
         <el-table-column prop="directLeaderName" label="直属负责人" width="130" />
         <el-table-column label="角色" min-width="180"><template #default="{ row }"><div class="tag-list"><el-tag v-for="name in row.roleNames" :key="name" size="small" effect="plain">{{ roleLabel(name) }}</el-tag></div></template></el-table-column>
+        <el-table-column label="生命周期" width="105"><template #default="{ row }"><el-tag :type="stageTagType(row.lifecycleStage)" size="small" effect="plain">{{ row.lifecycleStageLabel || stageFallbackLabel(row) }}</el-tag></template></el-table-column>
+        <el-table-column label="入职日期" width="110"><template #default="{ row }"><span :class="row.joinedAt ? '' : 'muted-text'">{{ row.joinedAt || '未登记' }}</span></template></el-table-column>
+        <el-table-column label="转正/离职日期" width="130"><template #default="{ row }"><span :class="keyDate(row) ? '' : 'muted-text'">{{ keyDate(row) || '-' }}</span></template></el-table-column>
         <el-table-column label="状态" width="105"><template #default="{ row }"><el-tag :type="row.status === 1 ? 'success' : 'info'">{{ row.status === 1 ? '启用' : '禁用' }}</el-tag></template></el-table-column>
         <el-table-column label="安全" width="120"><template #default="{ row }"><span :class="row.forceChangePassword ? 'warning-text' : 'muted-text'">{{ row.forceChangePassword ? '待首次改密' : '正常' }}</span></template></el-table-column>
         <el-table-column label="操作" fixed="right" width="220">
@@ -86,23 +91,25 @@ import { useRouter } from 'vue-router'
 import { changeUserStatus, downloadBlob, downloadUserImportTemplate, exportUsers, flattenDepartments, getSystemOptions, getUsers, importUsers, resetUserPassword, updateUser, type PageResult, type SystemOptions, type UserItem } from '@/api/system'
 import { useAutoQuery } from '@/composables/useAutoQuery'
 import { roleLabel } from '@/views/profile/profilePresentation'
+import { syncRosterToLocalEmployees } from '@/api/hrLedger'
 
 const router = useRouter()
 const loading = ref(false), saving = ref(false), drawerVisible = ref(false), importResultVisible = ref(false)
+const syncingRoster = ref(false)
 // 重置密码结果（明文初始密码**只在此刻**存在，关闭弹窗即丢弃）。
 const resetResultVisible = ref(false)
 const resetResult = reactive({ realName: '', initialPassword: '' })
 const editFormRef = ref<FormInstance>()
 const options = reactive<SystemOptions>({ departments: [], leaders: [], roles: [] })
 const page = reactive<PageResult<UserItem>>({ records: [], total: 0, pageNo: 1, pageSize: 20 })
-const filters = reactive<{ keyword: string; deptId?: string; status?: number; pageNo: number; pageSize: number }>({ keyword: '', pageNo: 1, pageSize: 20 })
+const filters = reactive<{ keyword: string; deptId?: string; status?: number; lifecycleStage?: string; pageNo: number; pageSize: number }>({ keyword: '', pageNo: 1, pageSize: 20 })
 const editForm = reactive<{ id?: string; realName: string; mobile: string; positionName: string; deptId?: string; directLeaderId?: string; roleId?: string; status: number }>({ realName: '', mobile: '', positionName: '', status: 1 })
 const importResult = reactive({ total: 0, success: 0, failed: 0, errors: [] as string[] })
 const editRules: FormRules = { realName: [{ required: true, message: '请输入姓名' }], mobile: [{ required: true, pattern: /^1\d{10}$/, message: '手机号格式不正确' }], deptId: [{ required: true, message: '请选择归属组织' }], roleId: [{ required: true, message: '请选择角色' }] }
 const flatDepartments = computed(() => flattenDepartments(options.departments))
 const departmentTreeOptions = computed(() => mapDepartments(options.departments))
 const autoQuery = useAutoQuery(
-  () => [filters.keyword, filters.deptId, filters.status],
+  () => [filters.keyword, filters.deptId, filters.status, filters.lifecycleStage],
   () => {
     filters.pageNo = 1
     return loadUsers()
@@ -122,7 +129,10 @@ async function loadUsers() {
   catch (error) { ElMessage.error(error instanceof Error ? error.message : '员工列表加载失败') }
   finally { loading.value = false }
 }
-async function resetFilters() { autoQuery.pause(); filters.keyword = ''; filters.deptId = undefined; filters.status = undefined; filters.pageNo = 1; await loadUsers(); autoQuery.resume() }
+async function resetFilters() { autoQuery.pause(); filters.keyword = ''; filters.deptId = undefined; filters.status = undefined; filters.lifecycleStage = undefined; filters.pageNo = 1; await loadUsers(); autoQuery.resume() }
+function stageTagType(stage?: string | null) { return stage === 'probation' ? 'warning' : stage === 'resigned' ? 'info' : stage === 'regular' ? 'success' : 'info' }
+function stageFallbackLabel(row: UserItem) { return row.employmentStatus === 'exited' ? '已离职' : '正式' }
+function keyDate(row: UserItem) { if (row.lifecycleStage === 'resigned' || row.employmentStatus === 'exited') return row.resignedAt || ''; return row.regularizedAt || (row.lifecycleStage === 'probation' ? `到期 ${row.probationEndDate || '-'}` : '') }
 function openEdit(row: UserItem) { Object.assign(editForm, { id: row.id, realName: row.realName, mobile: row.mobile, positionName: row.positionName || '', deptId: row.deptId, directLeaderId: row.directLeaderId, roleId: row.roleIds[0], status: row.status }); drawerVisible.value = true }
 async function saveEdit() {
   if (!await editFormRef.value?.validate() || !editForm.id) return
@@ -151,6 +161,31 @@ async function handleImport(uploadFile: UploadFile) {
   if (!uploadFile.raw) return
   try { Object.assign(importResult, await importUsers(uploadFile.raw)); importResultVisible.value = true; await loadUsers() }
   catch (error) { ElMessage.error(error instanceof Error ? error.message : '导入失败') }
+}
+async function syncRoster() {
+  try {
+    await ElMessageBox.confirm(
+      '将按飞书《员工在职花名册》对齐本地员工的在职/离职、部门、直属上级、试用期信息，考勤看板与各类推送名单会随之更新。确定继续吗？',
+      '同步花名册',
+      { type: 'info', confirmButtonText: '开始同步', cancelButtonText: '取消' },
+    )
+  } catch { return }
+  syncingRoster.value = true
+  try {
+    const summary = await syncRosterToLocalEmployees(false)
+    const lines = [
+      `花名册共 ${summary.rosterRows} 人，匹配本地员工 ${summary.matched} 人`,
+      `更新 ${summary.updated} 人，无变化 ${summary.unchanged} 人`,
+    ]
+    if (summary.unmatched.length) {
+      const names = summary.unmatched.slice(0, 10).map((item) => `${item.name || item.recordId}（${item.status || '无状态'}）`)
+      lines.push(`未匹配 ${summary.unmatched.length} 人：${names.join('、')}${summary.unmatched.length > 10 ? ' 等' : ''}（需通过入职办理或在通讯录同步中先建档）`)
+    }
+    if (summary.errors) lines.push(`失败 ${summary.errors} 行`)
+    await ElMessageBox.alert(lines.join('\n'), '花名册同步完成', { type: summary.errors ? 'warning' : 'success', customStyle: { whiteSpace: 'pre-line' } })
+    await Promise.all([loadOptions(), loadUsers()])
+  } catch (error) { ElMessage.error(error instanceof Error ? error.message : '花名册同步失败') }
+  finally { syncingRoster.value = false }
 }
 async function downloadTemplate() { try { downloadBlob(await downloadUserImportTemplate(), '员工导入模板.xlsx') } catch (error) { ElMessage.error(error instanceof Error ? error.message : '模板下载失败') } }
 async function exportList() { try { downloadBlob(await exportUsers(), '员工清单.csv') } catch (error) { ElMessage.error(error instanceof Error ? error.message : '导出失败') } }

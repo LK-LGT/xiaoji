@@ -131,6 +131,19 @@ def run_once(
                     "status": "error",
                     "error": safe_exception_text(exc)[:500],
                 }
+        try:
+            from .hr_roster_sync import reconcile_local_employees
+
+            result["rosterSync"] = reconcile_local_employees(
+                session, app_token=token, reader=active_reader, now=now
+            )
+        except Exception as exc:  # noqa: BLE001 - 对账失败不影响同步结果
+            session.rollback()
+            log_exception(logger, "员工花名册对账同步异常", exc=exc)
+            result["rosterSync"] = {
+                "status": "error",
+                "error": safe_exception_text(exc)[:500],
+            }
         return result
     except Exception as exc:  # noqa: BLE001 - 调度入口返回错误摘要
         log_exception(logger, "人事台账同步失败", exc=exc)

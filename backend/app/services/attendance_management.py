@@ -482,6 +482,9 @@ def build_management_dashboard(
     employee_department: dict[str, str | None] = {}
     scoped_employees: list[Employee] = []
     for employee in employees:
+        # 花名册提前录入 / 入职办理预约了未来入职日期的人，入职当天前不计入应出勤名单
+        if employee.joined_at is not None and employee.joined_at > target_date:
+            continue
         dept_id = _resolve_employee_department(employee, extra_dept_map)
         if department_id is not None and dept_id != department_id:
             continue

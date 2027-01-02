@@ -12,9 +12,6 @@ from __future__ import annotations
 import csv
 import io
 import logging
-import re
-import secrets
-import string
 import uuid
 from datetime import datetime
 from typing import Any
@@ -26,7 +23,7 @@ from sqlalchemy.orm import Session
 from ...core.db import get_db
 from ...core.observability import log_exception
 from ...dependencies import get_current_user
-from ...domain.models import Department, Employee
+from ...domain.models import Department, Employee, EmployeeDepartment
 from ...services import password_hasher, system_views
 from ...services.access_control import PermissionAction, build_access_context
 from ..shared import JsonBody
@@ -71,52 +68,41 @@ def require_employee_admin(db: Session, current_user: Employee) -> None:
         raise HTTPException(status_code=403, detail="无权管理员工信息")
 
 
-def _generate_initial_password(length: int = 12) -> str:
-    """生成随机初始口令。
-
-    ⚠️ 字符集刻意**不含**容易混淆的 ``0/O``、``1/l/I``，
-    避免管理员口头/截图传递时抄错。
-
-    用 :func:`secrets.choice`（而非 ``random.choice``）——
-    初始口令要参与密码认证，必须是密码学安全的随机源。
-    """
-    alphabet = string.ascii_letters + string.digits
-    # 去掉易混淆字符
-    ambiguous = set("0O1lI")
-    pool = [c for c in alphabet if c not in ambiguous]
-    return "".join(secrets.choice(pool) for _ in range(length))
+# 2026-12-30：账号生成工具抽到 services.employee_accounts，供入职办理复用；
+# 这里保留同名别名，原先从这里导入（含测试）的调用方不受影响。
+from ...services.employee_accounts import MOBILE_PATTERN as _MOBILE_PATTERN  # noqa: E402
+from ...services.employee_accounts import (  # noqa: E402
+    generate_initial_password as _generate_initial_password,
+)
+from ...services.employee_accounts import (  # noqa: E402
+    next_login_account as _next_login_account,
+)
 
 
-#: 中国大陆手机号格式（前端 ``EmployeeRegister.vue`` / ``EmployeeManagement.vue`` 同口径）。
-_MOBILE_PATTERN = re.compile(r"^1\d{10}$")
-
-
-def _next_login_account(db: Session) -> str:
-    """生成**唯一**的登录账号（8 位数字）。
-
-    ⚠️ **为什么是 8 位数字**：前端 ``EmployeeRegister.vue`` 的说明写着
-    「系统自动生成8位数字账号」⇒ 口径必须一致，不能前端一个样、后端另一个样。
-
-    ⚠️ **为什么不用随机数**：随机数会撞唯一约束 ⇒ 只能递增探测。
-    代价：账号可被枚举 ⇒ 但账号本身**不是**秘密（密码才是），
-    且登录失败有速率限制 ⇒ 可接受。
-    """
-    from sqlalchemy import select
-
-    existing = {
-        str(row)
-        for row in db.execute(select(Employee.login_account)).scalars().all()
-        if row
-    }
-    for candidate in range(10000000, 10000100):
-        text = str(candidate)
-        if text not in existing:
-            return text
-    # ⚠️ 100 个连续候选都被占用（极端情况）⇒ 用带前缀的兜底
-    fallback = f"u{uuid.uuid4().hex[:8]}"
-    while fallback in existing:
-        fallback = f"u{uuid.uuid4().hex[:8]}"
-    return fallback
+def _sync_primary_department(db: Session, employee_id: str, dept_id: str | None) -> None:
+    """让 employee_department 归属表与 employee.department_id 保持一致（单主部门）。"""
+    rows = (
+        db.query(EmployeeDepartment)
+        .filter(EmployeeDepartment.employee_id == employee_id)
+        .all()
+    )
+    existing = {row.department_id: row for row in rows}
+    for row_dept_id, row in existing.items():
+        if row_dept_id != dept_id:
+            db.delete(row)
+    if not dept_id:
+        return
+    target = existing.get(dept_id)
+    if target is None:
+        db.add(
+            EmployeeDepartment(
+                employee_id=employee_id,
+                department_id=dept_id,
+                is_primary=True,
+            )
+        )
+    else:
+        target.is_primary = True
 
 
 # ---------------------------------------------------------------------------
@@ -132,6 +118,7 @@ async def list_users(
     deptId: str | None = Query(None),
     status: int | None = Query(None),
     roleId: str | None = Query(None),
+    lifecycleStage: str | None = Query(None, max_length=32),
     pageNo: int = Query(1, ge=1),
     pageSize: int = Query(20, ge=1, le=200),
     db: Session = Depends(get_db),
@@ -153,6 +140,7 @@ async def list_users(
             keyword=keyword,
             dept_id=deptId,
             status=status,
+            lifecycle_stage=lifecycleStage,
             page_no=pageNo,
             page_size=pageSize,
         )
@@ -311,6 +299,8 @@ async def update_user(
             if dept_id and db.get(Department, dept_id) is None:
                 raise HTTPException(status_code=404, detail="归属组织不存在")
             employee.department_id = dept_id
+            # 2026-12-30：同步部门归属表，否则部门负责人可见范围（按 EmployeeDepartment）还看得到调走的人
+            _sync_primary_department(db, employee.id, dept_id)
             changed = True
 
     if payload.has("directLeaderId"):

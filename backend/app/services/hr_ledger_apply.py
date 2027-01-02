@@ -30,6 +30,11 @@ from sqlalchemy.orm import Session
 from ..core.config import settings
 from ..core.observability import log_exception, safe_exception_text
 from ..domain.models import HrLedgerApplyLog
+from .employee_lifecycle import (
+    ms_to_date,
+    sync_local_regularized,
+    sync_local_resigned,
+)
 from .hr_ledger_sync import build_reader_from_settings
 from .weekly_report_reminder import local_now
 
@@ -312,6 +317,78 @@ def _offboard_record_exists(
     return False
 
 
+def _handover_receiver(fields: dict[str, Any]) -> tuple[list[str], str]:
+    """离职申请「工作交接接收人」→ (open_id 列表, 姓名文本)。"""
+    raw = fields.get("工作交接接收人")
+    ids: list[str] = []
+    names: list[str] = []
+    items = raw if isinstance(raw, (list, tuple)) else [raw]
+    for item in items:
+        if isinstance(item, dict):
+            if item.get("id"):
+                ids.append(str(item["id"]))
+            if item.get("name"):
+                names.append(str(item["name"]).strip())
+        elif isinstance(item, str) and item.strip():
+            text = item.strip()
+            if text.startswith("ou_"):
+                ids.append(text)
+            else:
+                names.append(text)
+    return ids, ",".join(name for name in names if name)
+
+
+def _sync_local_side(
+    db: Session,
+    *,
+    flow: str,
+    open_ids: set[str],
+    name: str,
+    fields: dict[str, Any],
+    plan: dict[str, Any],
+    dry_run: bool,
+    run_now: datetime,
+) -> dict[str, Any]:
+    """本地 employee 表联动（转正/离职）。dry_run 不写库；失败不阻塞审批回写。"""
+    if dry_run:
+        return {"outcome": "skipped", "reason": "dry_run"}
+    try:
+        if flow == FLOW_PROBATION:
+            target_ms = (plan.get("updates") or {}).get("转正日期")
+            if target_ms is None:
+                target_ms = _as_timestamp_ms(fields.get("转正日期")) or _as_timestamp_ms(
+                    fields.get("完成时间")
+                )
+            target_date = ms_to_date(target_ms) or run_now.date()
+            result = sync_local_regularized(
+                db, open_ids=open_ids, name=name, target_date=target_date
+            )
+        else:
+            handover_ids, handover_name = _handover_receiver(fields)
+            result = sync_local_resigned(
+                db,
+                open_ids=open_ids,
+                name=name,
+                leave_date=ms_to_date(plan.get("leave_date")) or run_now.date(),
+                handover_ids=handover_ids,
+                handover_name=handover_name,
+            )
+        db.commit()
+        return result
+    except Exception as exc:  # noqa: BLE001 - 本地联动失败不影响飞书回写的判定
+        db.rollback()
+        log_exception(
+            logger,
+            f"hr_ledger_apply 本地联动失败 flow={flow} name={name}",
+            exc=exc,
+        )
+        return {
+            "outcome": "failed",
+            "reason": "local_sync_failed",
+            "error": safe_exception_text(exc)[:300],
+        }
+
+
 # ─────────────────────────────────────────────────────────────────
 # 主流程
 # ─────────────────────────────────────────────────────────────────
@@ -508,16 +585,38 @@ def apply_hr_ledger_changes(
 
             outcome = plan["outcome"]
             if outcome == "skipped":
-                summary["skipped"] += 1
-                summary["changes"].append(
-                    {
+                local_result = _sync_local_side(
+                    db,
+                    flow=flow,
+                    open_ids=open_ids,
+                    name=roster_name or applicant_name,
+                    fields=fields,
+                    plan=plan,
+                    dry_run=dry_run,
+                    run_now=run_now,
+                )
+                if local_result.get("outcome") == "updated":
+                    summary["applied"] += 1
+                    change = {
+                        "flow": flow,
+                        "recordId": record_id,
+                        "name": roster_name,
+                        "outcome": "applied",
+                        "reason": plan["reason"],
+                        "updatedFields": [],
+                        "local": local_result,
+                    }
+                else:
+                    summary["skipped"] += 1
+                    change = {
                         "flow": flow,
                         "recordId": record_id,
                         "name": roster_name,
                         "outcome": "skipped",
                         "reason": plan["reason"],
+                        "local": local_result,
                     }
-                )
+                summary["changes"].append(change)
                 if not dry_run:
                     _persist_log(
                         db,
@@ -532,6 +631,7 @@ def apply_hr_ledger_changes(
                             "match": match_mode,
                             "reason": plan["reason"],
                             "updates": {},
+                            "local": local_result,
                         },
                         last_error=None,
                         applied_at=run_now,
@@ -653,6 +753,17 @@ def apply_hr_ledger_changes(
             if phase_failed:
                 continue
 
+            local_result = _sync_local_side(
+                db,
+                flow=flow,
+                open_ids=open_ids,
+                name=roster_name or applicant_name,
+                fields=fields,
+                plan=plan,
+                dry_run=dry_run,
+                run_now=run_now,
+            )
+
             if not updates and not offboard_record_id:
                 summary["skipped"] += 1
                 change = {
@@ -661,6 +772,7 @@ def apply_hr_ledger_changes(
                     "name": roster_name,
                     "outcome": "skipped",
                     "reason": "already_in_sync",
+                    "local": local_result,
                 }
             else:
                 summary["applied"] += 1
@@ -672,6 +784,7 @@ def apply_hr_ledger_changes(
                     "match": match_mode,
                     "updatedFields": sorted(updates.keys()),
                     "offboardCreated": offboard_record_id is not None,
+                    "local": local_result,
                 }
             if offboard_record_id:
                 change["offboardRecordId"] = offboard_record_id
@@ -684,6 +797,7 @@ def apply_hr_ledger_changes(
                 "offboardCreated": offboard_record_id is not None,
                 "offboardRecordId": offboard_record_id,
                 "reason": "",
+                "local": local_result,
             }
             if not dry_run:
                 _persist_log(
